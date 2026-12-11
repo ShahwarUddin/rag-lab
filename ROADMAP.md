@@ -3,9 +3,10 @@
 Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. Keep finished milestones for history.
 
 ## M0: housekeeping (Dec 2026)
-- [ ] `CONTRIBUTING.md` with the commands from `CLAUDE.md` and the branch/commit rules
-- [ ] `Makefile` with `install`, `lint`, `fmt`, `type`, `test`, `check` targets wrapping the `uv run` commands
+- [x] `CONTRIBUTING.md` with the commands from `CLAUDE.md` and the branch/commit rules
+- [x] `Makefile` with `install`, `lint`, `fmt`, `type`, `test`, `check` targets wrapping the `uv run` commands
 - [ ] `.pre-commit-config.yaml` with ruff (check + format); document it in CONTRIBUTING
+  - [ ] blocked: writing `.pre-commit-config.yaml` needs approval; plan is `repo: local` hooks running `uv run ruff` (no GitHub fetch, same ruff as CI) plus `pre-commit` as a dev dependency
 
 ## M1: core and retrieval (week of Dec 12)
 - [ ] `rag_lab.datasets`: BEIR loader reading corpus/queries/qrels from the offline HF cache (`BeIR/fiqa`, `BeIR/scifact`), with a `--limit` for fast runs and a tiny synthetic dataset for tests
@@ -13,6 +14,7 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 - [ ] `rag_lab.embedding`: `Embedder` protocol; `SentenceTransformerEmbedder` (bge-m3, e5-large-v2 from the offline cache, GPU if available), `OpenAIEmbedder` (text-embedding-3-small/large, skipped without key); batching, normalisation, caching of embeddings to disk keyed by model + text hash
 - [ ] `rag_lab.index`: in-memory dense index (numpy cosine) with save/load; `BM25Index` (rank-bm25 or a small own implementation); `HybridRetriever` with reciprocal rank fusion
 - [ ] `rag_lab.eval.retrieval`: recall@k, MRR@k, nDCG@k against qrels; unit tests against hand-computed values
+  - [x] implemented on branch `feat/retrieval-metrics` (awaiting review); tick when merged
 - [ ] CLI: `rag-lab eval retrieval --config configs/retrieval_fiqa.yaml` producing a markdown table under `runs/<timestamp>/`
 - [ ] First retrieval benchmark on fiqa and scifact: BM25 vs bge-m3 vs e5 vs hybrid; record the table in `runs/` and a short write-up in `docs/results.md`
 
