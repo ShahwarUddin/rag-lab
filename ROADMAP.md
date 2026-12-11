@@ -1,0 +1,34 @@
+# Roadmap
+
+Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. Keep finished milestones for history.
+
+## M0: housekeeping (Dec 2026)
+- [ ] `CONTRIBUTING.md` with the commands from `CLAUDE.md` and the branch/commit rules
+- [ ] `Makefile` with `install`, `lint`, `fmt`, `type`, `test`, `check` targets wrapping the `uv run` commands
+- [ ] `.pre-commit-config.yaml` with ruff (check + format); document it in CONTRIBUTING
+
+## M1: core and retrieval (week of Dec 12)
+- [ ] `rag_lab.datasets`: BEIR loader reading corpus/queries/qrels from the offline HF cache (`BeIR/fiqa`, `BeIR/scifact`), with a `--limit` for fast runs and a tiny synthetic dataset for tests
+- [ ] `rag_lab.chunking`: `Chunker` protocol; `FixedSizeChunker` (tokens or chars, overlap), `RecursiveChunker` (paragraph > sentence > fixed), tests on edge cases (empty, shorter than window, unicode)
+- [ ] `rag_lab.embedding`: `Embedder` protocol; `SentenceTransformerEmbedder` (bge-m3, e5-large-v2 from the offline cache, GPU if available), `OpenAIEmbedder` (text-embedding-3-small/large, skipped without key); batching, normalisation, caching of embeddings to disk keyed by model + text hash
+- [ ] `rag_lab.index`: in-memory dense index (numpy cosine) with save/load; `BM25Index` (rank-bm25 or a small own implementation); `HybridRetriever` with reciprocal rank fusion
+- [ ] `rag_lab.eval.retrieval`: recall@k, MRR@k, nDCG@k against qrels; unit tests against hand-computed values
+- [ ] CLI: `rag-lab eval retrieval --config configs/retrieval_fiqa.yaml` producing a markdown table under `runs/<timestamp>/`
+- [ ] First retrieval benchmark on fiqa and scifact: BM25 vs bge-m3 vs e5 vs hybrid; record the table in `runs/` and a short write-up in `docs/results.md`
+
+## M2: generation and evaluation (week of Dec 19)
+- [ ] `rag_lab.rerank`: `Reranker` protocol; `CrossEncoderReranker` (bge-reranker-v2-m3 offline), `CohereReranker` (skipped without key)
+- [ ] `rag_lab.generate`: `Generator` protocol with a common prompt template and citation markers; `AnthropicGenerator`, `OpenAIGenerator`; a local OpenAI-compatible endpoint generator (for vLLM) configurable by base URL
+- [ ] `rag_lab.eval.answers`: LLM-as-judge faithfulness and answer relevance (judge model configurable), exact-match / token-F1 where gold answers exist; judge prompts versioned under `src/rag_lab/eval/prompts/`
+- [ ] Experiment runner: YAML config describes the whole pipeline; runs are cached by config hash; outputs JSON + markdown; `rag-lab run --config ...`
+- [ ] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on a fixed query subset; results table in `docs/results.md` and summary in README
+
+## M3: agentic mode and demo (week of Dec 26)
+- [ ] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step
+- [ ] Agentic vs plain pipeline on the same benchmark; cost and latency columns; analysis in `docs/results.md`
+- [ ] Streamlit app (`apps/demo.py`): pick dataset/config, ask a question, see retrieved chunks, answer with citations, and the agent trace
+- [ ] README: architecture diagram (Mermaid), results table, quickstart, limitations
+- [ ] Tag `v0.1.0`
+
+## Later
+- Semantic chunking, ColBERT-style late interaction, evaluation on a private document set, HF Space for the demo
