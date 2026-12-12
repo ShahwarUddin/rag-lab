@@ -13,6 +13,8 @@ dependencies = [
     "pyyaml>=6.0,<7",
     "python-dotenv>=1.0,<2",
     "numpy>=2.0,<3",
+    "huggingface-hub>=0.26,<2",
+    "pyarrow>=18,<23",
 ]
 
 [project.scripts]
@@ -44,9 +46,16 @@ select = ["E", "F", "I", "B", "UP", "N", "SIM", "RUF"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not integration'"
+markers = [
+    "integration: needs a model, the offline HF cache or an API key; run with `-m integration`",
+]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
 packages = ["rag_lab"]
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true
