@@ -13,6 +13,8 @@ dependencies = [
     "pyyaml>=6.0,<7",
     "python-dotenv>=1.0,<2",
     "numpy>=2.0,<3",
+    "huggingface-hub>=1.0,<3",
+    "pyarrow>=18,<23",
     "sentence-transformers>=5,<6",
     "openai>=1.50,<3",
 ]
@@ -55,3 +57,7 @@ markers = [
 python_version = "3.12"
 strict = true
 packages = ["rag_lab"]
+
+[[tool.mypy.overrides]]
+module = ["pyarrow", "pyarrow.*"]
+ignore_missing_imports = true

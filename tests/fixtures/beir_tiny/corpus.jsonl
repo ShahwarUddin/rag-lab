@@ -1,0 +1,4 @@
+{"_id": "a", "title": "Alpha", "text": "First document."}
+{"_id": "b", "title": "", "text": "Zweites Dokument mit Umlauten: äöü ß."}
+{"_id": "c", "title": "Gamma", "text": "Third document."}
+{"_id": "d", "title": "Delta", "text": "Fourth document, never judged."}
