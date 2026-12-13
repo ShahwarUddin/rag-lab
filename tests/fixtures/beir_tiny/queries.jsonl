@@ -1,0 +1,5 @@
+{"_id": "1", "text": "Which is first?"}
+{"_id": "2", "text": "Welches ist das zweite?"}
+{"_id": "3", "text": "Only judged non-relevant."}
+{"_id": "4", "text": "Not in qrels at all."}
+{"_id": "5", "text": "Points at a missing document."}
