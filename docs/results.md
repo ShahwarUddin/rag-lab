@@ -54,9 +54,10 @@ MTEB e5-large-v2: 0.411 / 0.722), which checks the loader, the metrics and the i
 - **bge-m3 dense vs e5-large-v2.** On FiQA they tie at nDCG@10, but e5 has higher recall@100
   (0.745 vs 0.709). On SciFact, bge-m3 dense is clearly behind (0.642 vs 0.722) and below BM25.
   These are bge-m3's dense vectors only; its sparse and multi-vector heads are not used.
-- **Cost.** With cached embeddings, BM25 search dominates the run time: about 17 s for the 648
-  FiQA queries over 57k documents with the pure-Python postings loop. Dense search is about 2 s.
-  Embedding the FiQA corpus once takes about 65 s per model on one GPU.
+- **Cost.** With cached embeddings, these runs were dominated by BM25 search: about 17 s for
+  the 648 FiQA queries over 57k documents. The vectorised BM25 on `main` brings this down to
+  0.6 s with identical rankings. Dense search is about 2 s. Embedding the FiQA corpus once takes
+  about 65 s per model on one GPU.
 
 **Defaults going forward:** e5-large-v2 is the dense baseline. The hybrid is BM25 + e5-large-v2
 with BM25 weight 0.5 and `rrf_k = 10` on FiQA, and 0.4 / 10 on SciFact.
