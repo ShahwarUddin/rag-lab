@@ -42,20 +42,35 @@ class BM25Index:
         self.k1 = k1
         self.b = b
         self.tokenizer = tokenizer
-        self._postings: dict[str, list[tuple[int, int]]] = {}
+        vocab: dict[str, int] = {}
+        term_ids: list[int] = []
+        doc_ids: list[int] = []
+        freqs: list[int] = []
         lengths = np.zeros(len(self.chunks), dtype=np.float64)
         for i, chunk in enumerate(self.chunks):
             counts = Counter(tokenizer(chunk.text))
             lengths[i] = sum(counts.values())
             for term, tf in counts.items():
-                self._postings.setdefault(term, []).append((i, tf))
+                term_ids.append(vocab.setdefault(term, len(vocab)))
+                doc_ids.append(i)
+                freqs.append(tf)
         self._lengths = lengths
         self._avgdl = float(lengths.mean()) if len(lengths) and lengths.mean() > 0 else 1.0
+        # Postings are stored as numpy arrays per term (doc indices ascending),
+        # built with one stable sort, so a query only does vectorised arithmetic.
+        tids = np.asarray(term_ids, dtype=np.int64)
+        order = np.argsort(tids, kind="stable")
+        df = np.bincount(tids, minlength=len(vocab))
+        bounds = np.cumsum(df)[:-1]
+        doc_split = np.split(np.asarray(doc_ids, dtype=np.int64)[order], bounds)
+        tf_split = np.split(np.asarray(freqs, dtype=np.float64)[order], bounds)
         n = len(self.chunks)
-        self._idf = {
-            t: math.log(1.0 + (n - len(p) + 0.5) / (len(p) + 0.5))
-            for t, p in self._postings.items()
-        }
+        self._postings: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._idf: dict[str, float] = {}
+        for term, tid in vocab.items():
+            self._postings[term] = (doc_split[tid], tf_split[tid])
+            self._idf[term] = math.log(1.0 + (n - df[tid] + 0.5) / (df[tid] + 0.5))
+        self._norm = self.k1 * (1.0 - self.b + self.b * self._lengths / self._avgdl)
 
     def __len__(self) -> int:
         """Number of indexed chunks."""
@@ -64,14 +79,12 @@ class BM25Index:
     def scores(self, query: str) -> np.ndarray:
         """BM25 score of every indexed chunk for ``query`` (zeros where no term matches)."""
         scores = np.zeros(len(self.chunks), dtype=np.float64)
-        norm = self.k1 * (1.0 - self.b + self.b * self._lengths / self._avgdl)
         for term, qtf in Counter(self.tokenizer(query)).items():
-            postings = self._postings.get(term)
-            if not postings:
+            posting = self._postings.get(term)
+            if posting is None:
                 continue
-            idx = np.fromiter((p[0] for p in postings), dtype=np.int64, count=len(postings))
-            tf = np.fromiter((p[1] for p in postings), dtype=np.float64, count=len(postings))
-            scores[idx] += qtf * self._idf[term] * tf * (self.k1 + 1.0) / (tf + norm[idx])
+            idx, tf = posting
+            scores[idx] += qtf * self._idf[term] * tf * (self.k1 + 1.0) / (tf + self._norm[idx])
         return scores
 
     def search(self, query: str, k: int = 10) -> list[RetrievedChunk]:
@@ -79,6 +92,11 @@ class BM25Index:
         check_k(k)
         scores = self.scores(query)
         candidates = np.flatnonzero(scores > 0)
+        if len(candidates) > k:
+            # Keep every candidate scoring at least the k-th best, so ties at the
+            # cut-off are still broken by index order in the exact sort below.
+            kth = np.partition(scores[candidates], len(candidates) - k)[len(candidates) - k]
+            candidates = candidates[scores[candidates] >= kth]
         order = candidates[np.lexsort((candidates, -scores[candidates]))][:k]
         return [
             RetrievedChunk(chunk=self.chunks[i], score=float(scores[i]), rank=r)

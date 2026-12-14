@@ -59,6 +59,23 @@ def test_bm25_edge_cases() -> None:
         BM25Index([], b=1.5)
 
 
+def test_bm25_top_k_cut_breaks_ties_by_index_order() -> None:
+    # c1 scores highest; c0, c2, c3, c4 tie below it, so the cut at k=3 falls inside the tie
+    index = BM25Index(_chunks("x y", "x x y", "x y", "x y", "x y", "z"))
+    assert _ids(index.search("x", k=3)) == ["c1", "c0", "c2"]
+    assert _ids(index.search("x", k=10)) == ["c1", "c0", "c2", "c3", "c4"]
+
+
+def test_bm25_top_k_matches_full_sort() -> None:
+    texts = [" ".join(f"w{(i * j) % 7}" for j in range(1, 6 + i % 4)) for i in range(40)]
+    index = BM25Index(_chunks(*texts))
+    for query in ("w1 w3", "w0", "w2 w2 w5", "w6 w4 w1"):
+        scores = index.scores(query)
+        full = sorted((i for i in range(40) if scores[i] > 0), key=lambda i: (-scores[i], i))
+        for k in (1, 3, 10, 50):
+            assert _ids(index.search(query, k=k)) == [f"c{i}" for i in full[:k]]
+
+
 # --- dense ------------------------------------------------------------------
 
 
