@@ -26,8 +26,8 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 
 ## M2: generation and evaluation (week of Dec 19)
 - [ ] `rag_lab.rerank`: `Reranker` protocol; `CrossEncoderReranker` (bge-reranker-v2-m3 offline), `CohereReranker` (skipped without key)
-- [ ] `rag_lab.generate`: `Generator` protocol with a common prompt template and citation markers; `AnthropicGenerator`, `OpenAIGenerator`; a local OpenAI-compatible endpoint generator (for vLLM) configurable by base URL
-- [ ] `rag_lab.eval.answers`: LLM-as-judge faithfulness and answer relevance (judge model configurable), exact-match / token-F1 where gold answers exist; judge prompts versioned under `src/rag_lab/eval/prompts/`
+- [ ] `rag_lab.generate`: `Generator` protocol with a common prompt template and citation markers; one `OpenAICompatibleGenerator` on the `openai` client covering OpenAI, Groq (`base_url=https://api.groq.com/openai/v1`; `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `qwen/qwen3.8-27b`) and a local vLLM server for Qwen2.5-7B-Instruct, configurable by base URL; providers without a key are skipped (no Anthropic key, by decision)
+- [ ] `rag_lab.eval.answers`: LLM-as-judge faithfulness and answer relevance (judge model configurable; OpenAI or Groq), exact-match / token-F1 where gold answers exist; judge prompts versioned under `src/rag_lab/eval/prompts/`
 - [ ] Experiment runner: YAML config describes the whole pipeline; runs are cached by config hash; outputs JSON + markdown; `rag-lab run --config ...`
 - [ ] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on a fixed query subset; results table in `docs/results.md` and summary in README
 

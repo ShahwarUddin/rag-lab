@@ -11,8 +11,8 @@ Every stage is pluggable and named in a YAML config, so a benchmark run is a con
 | Embedding | bge-m3, e5-large-v2 (local), OpenAI text-embedding-3 |
 | Retrieval | BM25, dense (cosine), hybrid with reciprocal rank fusion |
 | Reranking | bge-reranker-v2-m3 (local), Cohere |
-| Generation | Anthropic, OpenAI, any OpenAI-compatible local endpoint (vLLM) |
-| Evaluation | recall@k, MRR, nDCG; faithfulness and answer relevance via an LLM judge; EM / F1 |
+| Generation | OpenAI, Groq (gpt-oss-120b/20b, qwen3.8-27b), Qwen2.5-7B-Instruct served locally with vLLM; all through the OpenAI client |
+| Evaluation | recall@k, MRR, nDCG; faithfulness and answer relevance via an LLM judge (OpenAI or Groq); EM / F1 |
 | Agentic mode | query decomposition, iterative retrieval, citation self-check, step traces |
 
 ## Status
