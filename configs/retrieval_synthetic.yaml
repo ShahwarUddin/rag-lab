@@ -1,0 +1,10 @@
+# Offline smoke test: the built-in six-document dataset and the model-free hashing embedder.
+name: retrieval_synthetic
+dataset:
+  name: synthetic
+ks: [1, 3, 5]
+cache_dir: null
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: hashing, embedder: hashing, params: {dim: 64}}
+  - {type: hybrid, name: bm25+hashing, components: [bm25, hashing], weights: [1.0, 0.5]}

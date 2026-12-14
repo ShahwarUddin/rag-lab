@@ -1,0 +1,14 @@
+# BEIR FiQA test split: BM25 vs dense (bge-m3, e5-large-v2) vs RRF hybrids.
+# Documents are indexed whole as "title text", as in the BEIR baselines.
+name: retrieval_fiqa
+dataset:
+  name: fiqa
+  split: test
+ks: [1, 5, 10, 100]
+cache_dir: runs/cache/embeddings
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  - {type: hybrid, name: bm25+bge-m3, components: [bm25, bge-m3]}
+  - {type: hybrid, name: bm25+e5-large-v2, components: [bm25, e5-large-v2]}
