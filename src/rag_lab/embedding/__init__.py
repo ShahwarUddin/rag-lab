@@ -14,17 +14,22 @@ from rag_lab.embedding.cache import CachedEmbedder
 
 LOCAL_MODELS: tuple[str, ...] = ("bge-m3", "e5-large-v2")
 OPENAI_MODELS: tuple[str, ...] = ("text-embedding-3-small", "text-embedding-3-large")
+HASHING = "hashing"
 
 
 def available_embedders() -> list[str]:
     """Names accepted by :func:`get_embedder`."""
-    return [*LOCAL_MODELS, *OPENAI_MODELS]
+    return [*LOCAL_MODELS, *OPENAI_MODELS, HASHING]
 
 
 def get_embedder(name: str, cache_dir: Path | None = None, **params: Any) -> Embedder:
     """Build the embedder registered as ``name``, optionally wrapped in a disk cache."""
     embedder: Embedder
-    if name in LOCAL_MODELS:
+    if name == HASHING:
+        from rag_lab.embedding.hashing import HashingEmbedder
+
+        embedder = HashingEmbedder(**params)
+    elif name in LOCAL_MODELS:
         from rag_lab.embedding.sentence_transformer import SentenceTransformerEmbedder
 
         embedder = SentenceTransformerEmbedder(model=name, **params)
