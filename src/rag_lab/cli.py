@@ -101,5 +101,41 @@ def eval_retrieval(
     rprint(f"written to {directory}")
 
 
+@eval_app.command("fusion")
+def eval_fusion(
+    run_dir: Annotated[
+        Path,
+        typer.Argument(exists=True, file_okay=False, help="A run directory with rankings.json."),
+    ],
+    components: Annotated[
+        list[str],
+        typer.Option("--component", "-c", help="Retriever names to fuse; the first is swept."),
+    ],
+    metric: Annotated[str, typer.Option(help="Metric to maximise.")] = "ndcg@10",
+    steps: Annotated[int, typer.Option(min=1, help="Grid steps for the first weight.")] = 10,
+    rrf_k: Annotated[
+        list[int] | None, typer.Option("--rrf-k", help="RRF constants to try (repeatable).")
+    ] = None,
+) -> None:
+    """Sweep RRF weights over the saved rankings of a retrieval run (no models are run)."""
+    from rag_lab.eval.fusion import tune_from_run
+
+    if len(components) < 2:
+        raise typer.BadParameter("give at least two --component names", param_hint="--component")
+    try:
+        settings, best = tune_from_run(run_dir, components, metric, steps, rrf_k or [60])
+    except KeyError as exc:
+        raise typer.BadParameter(str(exc.args[0]), param_hint="--component") from exc
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--metric") from exc
+    typer.echo(f"| weights ({', '.join(components)}) | rrf_k | {metric} |")
+    typer.echo("|---|---:|---:|")
+    for s in settings:
+        weights = ", ".join(f"{w:g}" for w in s.weights)
+        typer.echo(f"| {weights} | {s.rrf_k} | {s.metrics[metric]:.4f} |")
+    score = best.metrics[metric]
+    typer.echo(f"\nbest: weights={list(best.weights)} rrf_k={best.rrf_k} {metric}={score:.4f}")
+
+
 if __name__ == "__main__":
     app()
