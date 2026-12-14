@@ -7,22 +7,23 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 - [x] `Makefile` with `install`, `lint`, `fmt`, `type`, `test`, `check` targets wrapping the `uv run` commands
 
 ## M1: core and retrieval (week of Dec 12)
-- [ ] `rag_lab.datasets`: BEIR loader reading corpus/queries/qrels from the offline HF cache (`BeIR/fiqa`, `BeIR/scifact`), with a `--limit` for fast runs and a tiny synthetic dataset for tests
-  - [x] implemented on branch `feat/beir-datasets` (awaiting review; adds `rag-lab data list|stats`, the `integration` pytest marker, deps `huggingface-hub`, `pyarrow`); tick when merged
-- [ ] `rag_lab.chunking`: `Chunker` protocol; `FixedSizeChunker` (tokens or chars, overlap), `RecursiveChunker` (paragraph > sentence > fixed), tests on edge cases (empty, shorter than window, unicode)
-  - [x] implemented on branch `feat/chunking` (awaiting review); tick when merged
-- [ ] `rag_lab.embedding`: `Embedder` protocol; `SentenceTransformerEmbedder` (bge-m3, e5-large-v2 from the offline cache, GPU if available), `OpenAIEmbedder` (text-embedding-3-small/large, skipped without key); batching, normalisation, caching of embeddings to disk keyed by model + text hash
-  - [x] implemented on branch `feat/embedding` (awaiting review; deps `sentence-transformers` (torch), `openai`); tick when merged
-  - [ ] merge note: `feat/beir-datasets` and `feat/embedding` both touch `pyproject.toml`/`uv.lock`; resolve the lock conflict by re-running `uv lock` (both resolve `huggingface-hub` 2.7.0)
-- [ ] `rag_lab.index`: in-memory dense index (numpy cosine) with save/load; `BM25Index` (rank-bm25 or a small own implementation); `HybridRetriever` with reciprocal rank fusion
-  - [x] implemented on branch `feat/retrieval-index` (awaiting review; own BM25, no new deps); tick when merged
-  - [ ] `DenseRetriever` adapter (embedder + `DenseIndex` -> `Retriever`) once embedding and index are both on main
-- [ ] `rag_lab.eval.retrieval`: recall@k, MRR@k, nDCG@k against qrels; unit tests against hand-computed values
-  - [x] implemented on branch `feat/retrieval-metrics` (awaiting review); tick when merged
+- [x] `rag_lab.datasets`: BEIR loader reading corpus/queries/qrels from the offline HF cache (`BeIR/fiqa`, `BeIR/scifact`), with a `--limit` for fast runs and a tiny synthetic dataset for tests (PR #2)
+- [x] `rag_lab.chunking`: `Chunker` protocol; `FixedSizeChunker` (tokens or chars, overlap), `RecursiveChunker` (paragraph > sentence > fixed), tests on edge cases (empty, shorter than window, unicode) (PR #3)
+- [x] `rag_lab.embedding`: `Embedder` protocol; `SentenceTransformerEmbedder` (bge-m3, e5-large-v2 from the offline cache, GPU if available), `OpenAIEmbedder` (text-embedding-3-small/large, skipped without key); batching, normalisation, caching of embeddings to disk keyed by model + text hash (PR #4)
+- [ ] `rag_lab.index`: in-memory dense index (numpy cosine) with save/load; `BM25Index` (own implementation); `HybridRetriever` with reciprocal rank fusion
+  - [x] index, BM25 and hybrid merged (PR #5)
+  - [x] `DenseRetriever` adapter (embedder + `DenseIndex` -> `Retriever`) and a model-free `hashing` embedder, on branch `feat/retrieval-eval` (awaiting review); tick when merged
+- [x] `rag_lab.eval.retrieval`: recall@k, MRR@k, nDCG@k against qrels; unit tests against hand-computed values (PR #1)
 - [ ] CLI: `rag-lab eval retrieval --config configs/retrieval_fiqa.yaml` producing a markdown table under `runs/<timestamp>/`
+  - [x] implemented on branch `feat/retrieval-eval` (awaiting review; writes `results.json`, `results.md`, per-query `rankings.json`; plus `rag-lab eval fusion` to sweep RRF weights on saved rankings); tick when merged
 - [ ] First retrieval benchmark on fiqa and scifact: BM25 vs bge-m3 vs e5 vs hybrid; record the table in `runs/` and a short write-up in `docs/results.md`
   - [x] sanity run across the unmerged branches reproduces published numbers (BM25 scifact 0.662 / fiqa 0.232; e5-large-v2 0.722 / 0.411 nDCG@10); scratch table in `runs/2026-12-12-sanity/`
-  - [ ] tune RRF weights: equal-weight BM25 + dense fusion is worse than dense alone on fiqa (0.380 vs 0.411)
+  - [x] tune RRF weights on fiqa dev / scifact train: BM25 weight 0.5 / 0.4 with `rrf_k=10`; tuned BM25 + e5 reaches nDCG@10 0.436 on fiqa test (e5 alone 0.411, p < 0.001) and 0.732 on scifact (0.722, not significant)
+  - [x] `docs/results.md` and configs on branch `feat/retrieval-eval` (awaiting review); tick when merged
+- [ ] Follow-ups found while benchmarking
+  - [ ] paired significance test (randomization or bootstrap over per-query scores) as a library function and a column in `rag-lab eval` reports; so far it was computed with a scratch script
+  - [x] speed up BM25 search: postings as precomputed numpy arrays plus partial top-k sort; fiqa test search 17.2 s -> 0.6 s with identical rankings (on `main`)
+  - [ ] chunked-corpus benchmark (recursive chunker, 256 tokens) to check whether chunking changes the ranking of retrievers before M2 uses chunks for generation
 
 ## M2: generation and evaluation (week of Dec 19)
 - [ ] `rag_lab.rerank`: `Reranker` protocol; `CrossEncoderReranker` (bge-reranker-v2-m3 offline), `CohereReranker` (skipped without key)
