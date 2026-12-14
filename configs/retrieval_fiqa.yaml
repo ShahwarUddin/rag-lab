@@ -10,5 +10,17 @@ retrievers:
   - {type: bm25, name: bm25}
   - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
   - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  # equal-weight RRF with rrf_k=60, the usual default
   - {type: hybrid, name: bm25+bge-m3, components: [bm25, bge-m3]}
   - {type: hybrid, name: bm25+e5-large-v2, components: [bm25, e5-large-v2]}
+  # BM25 weight and rrf_k tuned for nDCG@10 on the dev split (retrieval_fiqa_dev.yaml)
+  - type: hybrid
+    name: bm25+bge-m3-tuned
+    components: [bm25, bge-m3]
+    weights: [0.1, 1.0]
+    rrf_k: 10
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.5, 1.0]
+    rrf_k: 10

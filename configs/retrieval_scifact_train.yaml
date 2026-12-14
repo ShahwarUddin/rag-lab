@@ -1,0 +1,13 @@
+# SciFact train split (it has no dev split): rankings for tuning the RRF weights in
+# retrieval_scifact.yaml (never tune on test).
+# Tune with: rag-lab eval fusion runs/<this run> -c bm25 -c e5-large-v2 --rrf-k 10 --rrf-k 60
+name: retrieval_scifact_train
+dataset:
+  name: scifact
+  split: train
+ks: [1, 5, 10, 100]
+cache_dir: runs/cache/embeddings
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}

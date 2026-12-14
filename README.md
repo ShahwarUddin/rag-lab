@@ -25,6 +25,10 @@ Early development (December 2026). See `ROADMAP.md` for what exists and what is 
 uv sync --all-groups
 uv run rag-lab version
 uv run pytest
+# offline smoke run of the retrieval benchmark (no models needed)
+uv run rag-lab eval retrieval --config configs/retrieval_synthetic.yaml
+# the real benchmark (models and datasets from the local Hugging Face cache)
+uv run rag-lab eval retrieval --config configs/retrieval_fiqa.yaml
 ```
 
 ## License
