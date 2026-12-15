@@ -121,10 +121,25 @@ def _metric_columns(ks: list[int]) -> list[str]:
 
 
 def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[Chunk]:
-    """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker."""
+    """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker.
+
+    Chunkers only see ``Document.text``. With ``prepend_title`` (the default) each
+    chunk's text becomes ``"title chunk"`` so that chunked and whole-document runs
+    see the same words; the chunk's ``start_char``/``end_char`` still refer to the
+    document text.
+    """
     if config.chunker is not None:
         chunker = get_chunker(config.chunker.name, **config.chunker.params)
-        return chunk_documents(chunker, dataset.corpus)
+        chunks = chunk_documents(chunker, dataset.corpus)
+        if not config.chunker.prepend_title:
+            return chunks
+        titles = {d.id: d.title for d in dataset.corpus if d.title}
+        return [
+            c.model_copy(update={"text": f"{titles[c.doc_id]} {c.text}"})
+            if c.doc_id in titles
+            else c
+            for c in chunks
+        ]
     return [
         Chunk(id=d.id, doc_id=d.id, text=f"{d.title or ''} {d.text}".strip(), position=0)
         for d in dataset.corpus

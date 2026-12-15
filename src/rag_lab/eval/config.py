@@ -29,6 +29,10 @@ class ChunkerConfig(_Strict):
 
     name: str
     params: dict[str, int | str] = Field(default_factory=dict)
+    prepend_title: bool = Field(
+        default=True,
+        description="prefix each chunk with its document title, as whole documents are indexed",
+    )
 
 
 class BM25Config(_Strict):
