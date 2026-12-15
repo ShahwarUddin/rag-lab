@@ -70,6 +70,17 @@ class HybridConfig(_Strict):
         return self
 
 
+class RerankConfig(_Strict):
+    """Rerank the top ``candidates`` of a retriever defined earlier in the same config."""
+
+    type: Literal["rerank"]
+    name: str
+    component: str
+    reranker: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    candidates: int = Field(default=100, ge=1)
+
+
 class SignificanceConfig(_Strict):
     """Compare every retriever with ``baseline`` using paired per-query tests."""
 
@@ -79,7 +90,9 @@ class SignificanceConfig(_Strict):
     seed: int = 0
 
 
-RetrieverConfig = Annotated[BM25Config | DenseConfig | HybridConfig, Field(discriminator="type")]
+RetrieverConfig = Annotated[
+    BM25Config | DenseConfig | HybridConfig | RerankConfig, Field(discriminator="type")
+]
 
 
 class RetrievalEvalConfig(_Strict):
@@ -109,13 +122,17 @@ class RetrievalEvalConfig(_Strict):
         for retriever in self.retrievers:
             if retriever.name in seen:
                 raise ValueError(f"duplicate retriever name {retriever.name!r}")
+            refs: list[str] = []
             if isinstance(retriever, HybridConfig):
-                unknown = [c for c in retriever.components if c not in seen]
-                if unknown:
-                    raise ValueError(
-                        f"hybrid {retriever.name!r} refers to {unknown}, "
-                        "which must be defined earlier in the list"
-                    )
+                refs = retriever.components
+            elif isinstance(retriever, RerankConfig):
+                refs = [retriever.component]
+            unknown = [c for c in refs if c not in seen]
+            if unknown:
+                raise ValueError(
+                    f"{retriever.type} {retriever.name!r} refers to {unknown}, "
+                    "which must be defined earlier in the list"
+                )
             seen.add(retriever.name)
         if self.significance is not None:
             if self.significance.baseline not in seen:

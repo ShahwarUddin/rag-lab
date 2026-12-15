@@ -21,11 +21,18 @@ from typing import Any
 from rag_lab.chunking import chunk_documents, get_chunker
 from rag_lab.datasets import RetrievalDataset, load_dataset
 from rag_lab.embedding import get_embedder
-from rag_lab.eval.config import BM25Config, DenseConfig, HybridConfig, RetrievalEvalConfig
+from rag_lab.eval.config import (
+    BM25Config,
+    DenseConfig,
+    HybridConfig,
+    RerankConfig,
+    RetrievalEvalConfig,
+)
 from rag_lab.eval.retrieval import evaluate_retrieval, ranked_doc_ids
 from rag_lab.eval.significance import PairedComparison, compare_runs
 from rag_lab.index import BM25Index, DenseRetriever, HybridRetriever, Retriever
 from rag_lab.models import Chunk
+from rag_lab.rerank import RerankingRetriever, get_reranker
 
 
 @dataclass
@@ -147,7 +154,7 @@ def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[
 
 
 def _build(
-    spec: BM25Config | DenseConfig | HybridConfig,
+    spec: BM25Config | DenseConfig | HybridConfig | RerankConfig,
     chunks: list[Chunk],
     built: dict[str, Retriever],
     cache_dir: Path | None,
@@ -157,6 +164,9 @@ def _build(
     if isinstance(spec, DenseConfig):
         embedder = get_embedder(spec.embedder, cache_dir=cache_dir, **spec.params)
         return DenseRetriever.build(embedder, chunks)
+    if isinstance(spec, RerankConfig):
+        reranker = get_reranker(spec.reranker, **spec.params)
+        return RerankingRetriever(built[spec.component], reranker, candidates=spec.candidates)
     return HybridRetriever(
         [built[c] for c in spec.components],
         weights=spec.weights,
