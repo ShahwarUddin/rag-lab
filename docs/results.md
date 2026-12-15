@@ -48,7 +48,7 @@ MTEB e5-large-v2: 0.411 / 0.722), which checks the loader, the metrics and the i
 - **Down-weighting BM25 and a sharper `rrf_k` fix it.** Every one of the four sweeps picked
   `rrf_k = 10`. A smaller k concentrates each list's vote on its top ranks, so a strong dense
   ranking is not diluted by BM25's long tail. With BM25 weighted 0.5, BM25 + e5 reaches 0.436 on
-  FiQA test, +0.025 over e5 alone (p < 0.001, 20k-permutation paired test on per-query nDCG@10).
+  FiQA test, +0.025 over e5 alone (p < 0.001, paired randomization test on per-query nDCG@10).
   On SciFact the tuned hybrid is +0.010 over e5 (0.732 vs 0.722), which is not significant
   (p = 0.10) on 300 queries.
 - **bge-m3 dense vs e5-large-v2.** On FiQA they tie at nDCG@10, but e5 has higher recall@100
@@ -69,7 +69,71 @@ uv run rag-lab eval retrieval --config configs/retrieval_fiqa_dev.yaml
 uv run rag-lab eval fusion runs/<timestamp>-retrieval_fiqa_dev -c bm25 -c e5-large-v2 \
     --rrf-k 10 --rrf-k 30 --rrf-k 60 --rrf-k 100
 uv run rag-lab eval retrieval --config configs/retrieval_fiqa.yaml   # likewise for scifact
+uv run rag-lab eval compare runs/<timestamp>-retrieval_fiqa --baseline e5-large-v2
 ```
+
+The test configs now include a `significance` section, so the report has a paired-test table
+against e5-large-v2 (10k-sample randomization test and bootstrap CI, seed 0). The p-values
+above came from a 20k-sample scratch script before this existed; `rag-lab eval compare`
+gives the same conclusions on the saved rankings (FiQA tuned BM25 + e5 vs e5: p < 0.001;
+SciFact: p = 0.098).
 
 Embeddings are cached under `runs/cache/embeddings`. Each run directory keeps `results.json`,
 `results.md` and the per-query `rankings.json`.
+
+## Chunked corpus vs whole documents (2026-12-15)
+
+**Question.** M2 will generate answers from chunks, but the benchmark above indexes whole
+documents. Does chunking the corpus change which retriever wins?
+
+**Setup.** Same test splits, retrievers and tuned fusion settings as above (fusion weights
+are reused from the whole-document tuning, not re-tuned). The corpus is split by the
+`recursive` chunker (paragraphs, then sentences, then fixed windows) at 256 whitespace tokens
+with 32 tokens of fallback overlap, and the document title is prepended to every chunk. A
+document's rank is the rank of its best chunk. Each retriever returns 200 chunks per query, and
+every query still gets at least 145 distinct documents, enough for recall@100. At 256 tokens, about 11% of
+FiQA and 27% of SciFact documents are split: FiQA has 65,882 chunks from 57,638 documents,
+SciFact 6,240 from 5,183. Configs: `configs/retrieval_{fiqa,scifact}_chunked.yaml`.
+
+Whole -> chunked nDCG@10, with paired tests over the same queries (chunked - whole, 95%
+bootstrap CI, randomization p):
+
+| retriever | FiQA whole | FiQA chunked | delta [95% CI], p | SciFact whole | SciFact chunked | delta [95% CI], p |
+|---|---:|---:|---|---:|---:|---|
+| BM25 | 0.232 | 0.232 | -0.001 [-0.009, +0.007], 0.89 | 0.662 | 0.663 | +0.001 [-0.008, +0.010], 0.78 |
+| bge-m3 (dense) | 0.411 | 0.402 | -0.008 [-0.015, -0.002], 0.015 | 0.642 | 0.650 | +0.008 [-0.004, +0.022], 0.22 |
+| e5-large-v2 | 0.411 | 0.421 | +0.010 [+0.002, +0.018], 0.024 | 0.722 | 0.725 | +0.003 [-0.004, +0.010], 0.39 |
+| BM25 + e5-large-v2, tuned | 0.436 | 0.440 | +0.004 [-0.004, +0.013], 0.36 | 0.732 | 0.737 | +0.005 [-0.002, +0.012], 0.19 |
+
+Within the chunked runs, against e5-large-v2: the tuned BM25 + e5 hybrid is +0.020 on FiQA
+(p < 0.001) and +0.012 on SciFact (p = 0.051). Recall@100 of the four retrievers in the table changes by at
+most 0.006.
+
+**Ablations** (nDCG@10, chunked, scratch runs not kept as configs):
+
+| variant | FiQA BM25 | FiQA bge-m3 | FiQA e5 | FiQA tuned hybrid | SciFact BM25 | SciFact bge-m3 | SciFact e5 | SciFact tuned hybrid |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 tokens, title prepended | 0.232 | 0.402 | 0.421 | 0.440 | 0.663 | 0.650 | 0.725 | 0.737 |
+| 256 tokens, no title | (no titles) | | | | 0.636 | 0.627 | 0.704 | 0.731 |
+| 128 tokens, title prepended | 0.216 | 0.389 | 0.420 | 0.422 | 0.647 | 0.676 | 0.724 | 0.732 |
+
+### Findings
+
+- **Chunking at 256 tokens does not change the ranking of retrievers.** Tuned BM25 + e5 is
+  still first and e5 alone second on both datasets. BM25 is unchanged. The only significant
+  single-retriever changes are on FiQA, and they are small. e5-large-v2 gains +0.010,
+  plausibly because the long FiQA answers no longer get truncated at the 512-token encoder
+  limit. bge-m3 loses -0.008, so it no longer ties e5 on FiQA.
+- **Titles have to travel with the chunks.** Chunkers only see the document body. Dropping
+  titles costs SciFact 0.02-0.03 nDCG@10 for each single retriever (e5: 0.725 -> 0.704; BM25:
+  0.663 -> 0.636). This is larger than any chunking effect, so `prepend_title` is now on by
+  default for chunked runs.
+- **Smaller chunks hurt BM25 and erase the FiQA fusion gain.** At 128 tokens, BM25 falls to
+  0.216 on FiQA and the tuned hybrid's lead over e5 shrinks from +0.020 to +0.003 (p = 0.60).
+  The fusion weights were tuned on whole documents and may need re-tuning for short chunks.
+  bge-m3 benefits on SciFact (0.676) but not on FiQA.
+
+**Defaults for M2:** recursive chunks of 256 tokens with the title prepended. Retrieve with
+BM25 + e5-large-v2 (the tuned whole-document fusion settings carry over) and fetch 200 chunks,
+which gives at least 145 distinct documents per query, so the reranker gets enough
+candidates.
