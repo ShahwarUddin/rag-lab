@@ -8,6 +8,8 @@ from typing import Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from rag_lab.eval.significance import parse_metric
+
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -64,6 +66,15 @@ class HybridConfig(_Strict):
         return self
 
 
+class SignificanceConfig(_Strict):
+    """Compare every retriever with ``baseline`` using paired per-query tests."""
+
+    baseline: str
+    metric: str = "ndcg@10"
+    resamples: int = Field(default=10_000, ge=1)
+    seed: int = 0
+
+
 RetrieverConfig = Annotated[BM25Config | DenseConfig | HybridConfig, Field(discriminator="type")]
 
 
@@ -79,6 +90,9 @@ class RetrievalEvalConfig(_Strict):
     ks: list[int] = Field(default_factory=lambda: [1, 5, 10, 100], min_length=1)
     candidates: int | None = Field(
         default=None, ge=1, description="chunks fetched per query; defaults to max(ks)"
+    )
+    significance: SignificanceConfig | None = Field(
+        default=None, description="paired tests against a baseline retriever; off when None"
     )
     cache_dir: Path | None = Field(default=Path("runs/cache/embeddings"))
     output_dir: Path = Path("runs")
@@ -99,6 +113,14 @@ class RetrievalEvalConfig(_Strict):
                         "which must be defined earlier in the list"
                     )
             seen.add(retriever.name)
+        if self.significance is not None:
+            if self.significance.baseline not in seen:
+                raise ValueError(
+                    f"significance baseline {self.significance.baseline!r} is not a retriever"
+                )
+            _, k = parse_metric(self.significance.metric)
+            if k not in self.ks:
+                raise ValueError(f"significance metric cutoff {k} must be one of ks {self.ks}")
         return self
 
     @property
