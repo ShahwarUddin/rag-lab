@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Annotated
+
 import typer
 from rich import print as rprint
 
@@ -54,6 +57,84 @@ def data_stats(
     rprint(f"[bold]{ds.name}[/bold] ({ds.split})")
     for key, value in ds.stats().items():
         rprint(f"  {key}: {value}")
+
+
+eval_app = typer.Typer(help="Evaluate pipeline stages.", no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
+
+
+@eval_app.command("retrieval")
+def eval_retrieval(
+    config: Annotated[
+        Path,
+        typer.Option(
+            exists=True, dir_okay=False, help="YAML config, e.g. configs/retrieval_fiqa.yaml."
+        ),
+    ],
+    limit: Annotated[
+        int | None, typer.Option(min=0, help="Override the dataset query limit for a quick run.")
+    ] = None,
+    output_dir: Annotated[
+        Path | None, typer.Option(help="Override the config's output_dir.")
+    ] = None,
+) -> None:
+    """Benchmark the retrievers in the --config file and write JSON + markdown under runs/."""
+    from pydantic import ValidationError
+
+    from rag_lab.eval.config import RetrievalEvalConfig
+    from rag_lab.eval.runner import run_retrieval_eval, write_report
+
+    try:
+        cfg = RetrievalEvalConfig.from_yaml(config)
+    except ValidationError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--config") from exc
+    updates: dict[str, object] = {}
+    if limit is not None:
+        updates["dataset"] = cfg.dataset.model_copy(update={"limit": limit})
+    if output_dir is not None:
+        updates["output_dir"] = output_dir
+    cfg = cfg.model_copy(update=updates)
+
+    report = run_retrieval_eval(cfg)
+    directory = write_report(report)
+    typer.echo(report.to_markdown())
+    rprint(f"written to {directory}")
+
+
+@eval_app.command("fusion")
+def eval_fusion(
+    run_dir: Annotated[
+        Path,
+        typer.Argument(exists=True, file_okay=False, help="A run directory with rankings.json."),
+    ],
+    components: Annotated[
+        list[str],
+        typer.Option("--component", "-c", help="Retriever names to fuse; the first is swept."),
+    ],
+    metric: Annotated[str, typer.Option(help="Metric to maximise.")] = "ndcg@10",
+    steps: Annotated[int, typer.Option(min=1, help="Grid steps for the first weight.")] = 10,
+    rrf_k: Annotated[
+        list[int] | None, typer.Option("--rrf-k", help="RRF constants to try (repeatable).")
+    ] = None,
+) -> None:
+    """Sweep RRF weights over the saved rankings of a retrieval run (no models are run)."""
+    from rag_lab.eval.fusion import tune_from_run
+
+    if len(components) < 2:
+        raise typer.BadParameter("give at least two --component names", param_hint="--component")
+    try:
+        settings, best = tune_from_run(run_dir, components, metric, steps, rrf_k or [60])
+    except KeyError as exc:
+        raise typer.BadParameter(str(exc.args[0]), param_hint="--component") from exc
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--metric") from exc
+    typer.echo(f"| weights ({', '.join(components)}) | rrf_k | {metric} |")
+    typer.echo("|---|---:|---:|")
+    for s in settings:
+        weights = ", ".join(f"{w:g}" for w in s.weights)
+        typer.echo(f"| {weights} | {s.rrf_k} | {s.metrics[metric]:.4f} |")
+    score = best.metrics[metric]
+    typer.echo(f"\nbest: weights={list(best.weights)} rrf_k={best.rrf_k} {metric}={score:.4f}")
 
 
 if __name__ == "__main__":

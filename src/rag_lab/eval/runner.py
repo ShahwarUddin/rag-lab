@@ -1,0 +1,166 @@
+"""Run a retrieval benchmark described by a :class:`RetrievalEvalConfig` and write a report.
+
+Output goes to ``<output_dir>/<timestamp>-<name>/``:
+
+- ``results.json``: config, dataset stats, metrics and timings per retriever;
+- ``results.md``: the same metrics as a markdown table;
+- ``rankings.json``: per retriever, query id -> ranked document ids, so fusion
+  weights or significance tests can be computed later without re-running models.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+from rag_lab.chunking import chunk_documents, get_chunker
+from rag_lab.datasets import RetrievalDataset, load_dataset
+from rag_lab.embedding import get_embedder
+from rag_lab.eval.config import BM25Config, DenseConfig, HybridConfig, RetrievalEvalConfig
+from rag_lab.eval.retrieval import evaluate_retrieval, ranked_doc_ids
+from rag_lab.index import BM25Index, DenseRetriever, HybridRetriever, Retriever
+from rag_lab.models import Chunk
+
+
+@dataclass
+class RetrieverResult:
+    """Metrics and timings of one retriever on one dataset."""
+
+    name: str
+    metrics: dict[str, float]
+    build_seconds: float
+    search_seconds: float
+    rankings: dict[str, list[str]] = field(repr=False)
+
+
+@dataclass
+class RetrievalReport:
+    """Everything a retrieval evaluation run produced."""
+
+    config: RetrievalEvalConfig
+    dataset_stats: dict[str, int | float]
+    num_chunks: int
+    results: list[RetrieverResult]
+
+    def to_markdown(self, metric_names: list[str] | None = None) -> str:
+        """Render the metrics as a markdown table, one row per retriever."""
+        names = metric_names or _metric_columns(self.config.ks)
+        ds = self.config.dataset
+        lines = [
+            f"# {self.config.name}",
+            "",
+            f"Dataset `{ds.name}` ({ds.split}): {self.dataset_stats['queries']} queries, "
+            f"{self.dataset_stats['documents']} documents, {self.num_chunks} chunks.",
+            "",
+            "| retriever | " + " | ".join(names) + " | build s | search s |",
+            "|---|" + "---:|" * (len(names) + 2),
+        ]
+        for r in self.results:
+            cells = [f"{r.metrics[m]:.4f}" for m in names]
+            lines.append(
+                f"| {r.name} | " + " | ".join(cells) + f" | {r.build_seconds:.1f} | "
+                f"{r.search_seconds:.1f} |"
+            )
+        return "\n".join(lines) + "\n"
+
+    def to_json(self) -> dict[str, Any]:
+        """A JSON-serialisable summary (rankings excluded)."""
+        return {
+            "config": self.config.model_dump(mode="json"),
+            "dataset_stats": self.dataset_stats,
+            "num_chunks": self.num_chunks,
+            "results": [
+                {
+                    "name": r.name,
+                    "metrics": r.metrics,
+                    "build_seconds": round(r.build_seconds, 3),
+                    "search_seconds": round(r.search_seconds, 3),
+                }
+                for r in self.results
+            ],
+        }
+
+
+def _metric_columns(ks: list[int]) -> list[str]:
+    return [f"{m}@{k}" for m in ("ndcg", "recall", "mrr") for k in sorted(ks)]
+
+
+def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[Chunk]:
+    """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker."""
+    if config.chunker is not None:
+        chunker = get_chunker(config.chunker.name, **config.chunker.params)
+        return chunk_documents(chunker, dataset.corpus)
+    return [
+        Chunk(id=d.id, doc_id=d.id, text=f"{d.title or ''} {d.text}".strip(), position=0)
+        for d in dataset.corpus
+    ]
+
+
+def _build(
+    spec: BM25Config | DenseConfig | HybridConfig,
+    chunks: list[Chunk],
+    built: dict[str, Retriever],
+    cache_dir: Path | None,
+) -> Retriever:
+    if isinstance(spec, BM25Config):
+        return BM25Index(chunks, k1=spec.k1, b=spec.b)
+    if isinstance(spec, DenseConfig):
+        embedder = get_embedder(spec.embedder, cache_dir=cache_dir, **spec.params)
+        return DenseRetriever.build(embedder, chunks)
+    return HybridRetriever(
+        [built[c] for c in spec.components],
+        weights=spec.weights,
+        rrf_k=spec.rrf_k,
+        candidates=spec.candidates,
+    )
+
+
+def run_retrieval_eval(config: RetrievalEvalConfig) -> RetrievalReport:
+    """Load the dataset, build every retriever, search all queries and score the rankings."""
+    ds_cfg = config.dataset
+    dataset = load_dataset(
+        ds_cfg.name, split=ds_cfg.split, limit=ds_cfg.limit, corpus_limit=ds_cfg.corpus_limit
+    )
+    chunks = make_chunks(config, dataset)
+    query_texts = [q.text for q in dataset.queries]
+    qrels = dataset.qrels
+
+    built: dict[str, Retriever] = {}
+    results: list[RetrieverResult] = []
+    for spec in config.retrievers:
+        start = time.perf_counter()
+        retriever = _build(spec, chunks, built, config.cache_dir)
+        if isinstance(retriever, DenseRetriever):
+            retriever.prepare(query_texts)
+        build_seconds = time.perf_counter() - start
+        built[spec.name] = retriever
+
+        start = time.perf_counter()
+        rankings = {
+            q.id: ranked_doc_ids(retriever.search(q.text, config.depth)) for q in dataset.queries
+        }
+        search_seconds = time.perf_counter() - start
+        metrics = evaluate_retrieval(rankings, qrels, ks=config.ks)
+        results.append(RetrieverResult(spec.name, metrics, build_seconds, search_seconds, rankings))
+
+    return RetrievalReport(
+        config=config, dataset_stats=dataset.stats(), num_chunks=len(chunks), results=results
+    )
+
+
+def write_report(report: RetrievalReport, now: datetime | None = None) -> Path:
+    """Write ``results.json``, ``results.md`` and ``rankings.json``; return the run directory."""
+    stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    directory = report.config.output_dir / f"{stamp}-{report.config.name}"
+    directory.mkdir(parents=True, exist_ok=False)
+    (directory / "results.json").write_text(
+        json.dumps(report.to_json(), indent=2) + "\n", encoding="utf-8"
+    )
+    (directory / "results.md").write_text(report.to_markdown(), encoding="utf-8")
+    rankings = {r.name: r.rankings for r in report.results}
+    (directory / "rankings.json").write_text(json.dumps(rankings) + "\n", encoding="utf-8")
+    return directory

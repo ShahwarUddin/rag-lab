@@ -1,0 +1,113 @@
+"""YAML configuration for retrieval evaluation runs (``rag-lab eval retrieval``)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Annotated, Any, Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class DatasetConfig(_Strict):
+    """Which dataset and split to evaluate on, with optional size limits for fast runs."""
+
+    name: str
+    split: str = "test"
+    limit: int | None = Field(default=None, ge=0)
+    corpus_limit: int | None = Field(default=None, ge=0)
+
+
+class ChunkerConfig(_Strict):
+    """A registered chunker and its keyword parameters."""
+
+    name: str
+    params: dict[str, int | str] = Field(default_factory=dict)
+
+
+class BM25Config(_Strict):
+    """A BM25 retriever."""
+
+    type: Literal["bm25"]
+    name: str
+    k1: float = 0.9
+    b: float = 0.4
+
+
+class DenseConfig(_Strict):
+    """A dense retriever: a registered embedder plus an exact cosine index."""
+
+    type: Literal["dense"]
+    name: str
+    embedder: str
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class HybridConfig(_Strict):
+    """Reciprocal rank fusion of retrievers defined earlier in the same config."""
+
+    type: Literal["hybrid"]
+    name: str
+    components: list[str] = Field(min_length=1)
+    weights: list[float] | None = None
+    rrf_k: int = Field(default=60, ge=0)
+    candidates: int = Field(default=100, ge=1)
+
+    @model_validator(mode="after")
+    def _weights_match(self) -> HybridConfig:
+        if self.weights is not None and len(self.weights) != len(self.components):
+            raise ValueError(f"{len(self.components)} components but {len(self.weights)} weights")
+        return self
+
+
+RetrieverConfig = Annotated[BM25Config | DenseConfig | HybridConfig, Field(discriminator="type")]
+
+
+class RetrievalEvalConfig(_Strict):
+    """A retrieval benchmark: one dataset, several retrievers, the same metrics for all."""
+
+    name: str
+    dataset: DatasetConfig
+    chunker: ChunkerConfig | None = Field(
+        default=None, description="None indexes each document whole, as 'title text' (BEIR)"
+    )
+    retrievers: list[RetrieverConfig] = Field(min_length=1)
+    ks: list[int] = Field(default_factory=lambda: [1, 5, 10, 100], min_length=1)
+    candidates: int | None = Field(
+        default=None, ge=1, description="chunks fetched per query; defaults to max(ks)"
+    )
+    cache_dir: Path | None = Field(default=Path("runs/cache/embeddings"))
+    output_dir: Path = Path("runs")
+
+    @model_validator(mode="after")
+    def _check_references(self) -> RetrievalEvalConfig:
+        if any(k < 1 for k in self.ks):
+            raise ValueError("every k must be >= 1")
+        seen: set[str] = set()
+        for retriever in self.retrievers:
+            if retriever.name in seen:
+                raise ValueError(f"duplicate retriever name {retriever.name!r}")
+            if isinstance(retriever, HybridConfig):
+                unknown = [c for c in retriever.components if c not in seen]
+                if unknown:
+                    raise ValueError(
+                        f"hybrid {retriever.name!r} refers to {unknown}, "
+                        "which must be defined earlier in the list"
+                    )
+            seen.add(retriever.name)
+        return self
+
+    @property
+    def depth(self) -> int:
+        """Number of chunks each retriever returns per query."""
+        return self.candidates if self.candidates is not None else max(self.ks)
+
+    @classmethod
+    def from_yaml(cls, path: Path) -> RetrievalEvalConfig:
+        """Parse and validate a YAML config file."""
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return cls.model_validate(data)
