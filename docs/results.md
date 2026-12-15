@@ -137,3 +137,56 @@ most 0.006.
 BM25 + e5-large-v2 (the tuned whole-document fusion settings carry over) and fetch 200 chunks,
 which gives at least 145 distinct documents per query, so the reranker gets enough
 candidates.
+
+## Cross-encoder reranking (2026-12-15)
+
+**Setup.** Chunked corpus as above (recursive, 256 tokens, titles prepended), full test splits.
+`bge-reranker-v2-m3` (fp16, 512 tokens max) rescores the top 100 *chunks* of a first-stage
+retriever. Chunks below 100 keep their first-stage order, so recall@100 equals the first
+stage. Fusion weights are the whole-document tuned ones. Configs:
+`configs/retrieval_{fiqa,scifact}_rerank.yaml`.
+
+| retriever | FiQA nDCG@10 | FiQA MRR@10 | SciFact nDCG@10 | SciFact MRR@10 |
+|---|---:|---:|---:|---:|
+| BM25 | 0.232 | 0.287 | 0.663 | 0.632 |
+| e5-large-v2 | 0.421 | 0.504 | 0.725 | 0.691 |
+| BM25 + e5-large-v2, tuned RRF | 0.440 | 0.526 | 0.737 | 0.704 |
+| BM25 -> rerank | 0.369 | 0.467 | 0.727 | 0.703 |
+| e5-large-v2 -> rerank | **0.454** | **0.540** | 0.737 | 0.709 |
+| BM25 + e5-large-v2 tuned -> rerank | 0.438 | 0.523 | **0.745** | **0.716** |
+
+Paired tests on nDCG@10 (delta [95% bootstrap CI], randomization p):
+
+| comparison | FiQA | SciFact |
+|---|---|---|
+| e5 -> rerank vs e5 | +0.033 [+0.012, +0.055], 0.003 | +0.012 [-0.014, +0.038], 0.35 |
+| e5 -> rerank vs tuned hybrid | +0.014 [-0.005, +0.033], 0.16 | +0.001 [-0.024, +0.026], 0.97 |
+| tuned hybrid -> rerank vs tuned hybrid | -0.002 [-0.022, +0.018], 0.83 | +0.008 [-0.021, +0.036], 0.58 |
+| BM25 -> rerank vs BM25 | +0.137, < 0.001 | +0.064, < 0.001 |
+
+### Findings
+
+- **Reranking helps weak first stages a lot and strong ones a little.** It lifts BM25 by
+  +0.137 (FiQA) and +0.064 (SciFact). On SciFact, BM25 -> rerank (0.727) catches up with e5. On
+  top of e5 it adds +0.033 on FiQA (significant) and +0.012 on SciFact (not significant).
+- **Reranking the hybrid's candidates is not better than reranking e5's.** On FiQA, the
+  reranker sees the two candidate lists, which have almost the same recall@100 (0.747 vs
+  0.749), yet it ends at 0.438 after the hybrid and 0.454 after e5. A possible explanation, not
+  yet tested: the cross-encoder ranks some lexically matching but non-relevant FiQA chunks
+  high, and the BM25 part of the hybrid feeds it more of them. Once the reranker
+  is in, the fusion step no longer pays for itself on FiQA.
+- **No reranked setup beats the tuned hybrid significantly on 300-648 queries.** The best
+  numbers (e5 -> rerank on FiQA, hybrid -> rerank on SciFact) are within 0.015 of the tuned
+  hybrid, which needs no extra model.
+- **Cost.** Reranking 100 chunks per query takes about 0.2 s per query on one GPU (FiQA:
+  130 s for 648 queries; SciFact: 75 s for 300). Dense retrieval and RRF take milliseconds.
+
+**Implications for M2:** e5-large-v2 -> rerank (top 100 chunks) is the strongest single
+pipeline on FiQA and ties on SciFact. The tuned BM25 + e5 hybrid without a reranker stays the
+cheap default. Combining the reranker score with the first-stage rank, tuned on a dev split,
+is the obvious next experiment.
+
+```bash
+uv run rag-lab eval retrieval --config configs/retrieval_fiqa_rerank.yaml
+uv run rag-lab eval compare runs/<timestamp>-retrieval_fiqa_rerank --baseline e5-large-v2
+```
