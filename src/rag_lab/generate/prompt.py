@@ -16,8 +16,12 @@ from rag_lab.models import Chunk
 DEFAULT_PROMPT_VERSION = "v1"
 ABSTAIN_TEXT = "I don't know based on the provided context."
 
-# [3] or [1, 4] or [1,4]; ranges and other bracketed text are ignored.
-_CITATION_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
+# [3] or [1, 4] or [1,4]; ranges and other bracketed text are ignored. gpt-oss models
+# often cite with lenticular brackets (U+3010/U+3011) instead, and some models use
+# fullwidth square brackets (U+FF3B/U+FF3D); both are accepted.
+_OPEN = re.escape("[" + chr(0x3010) + chr(0xFF3B))
+_CLOSE = re.escape("]" + chr(0x3011) + chr(0xFF3D))
+_CITATION_RE = re.compile(rf"[{_OPEN}](\d+(?:\s*,\s*\d+)*)[{_CLOSE}]")
 _THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
 
 

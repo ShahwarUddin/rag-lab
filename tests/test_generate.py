@@ -68,6 +68,9 @@ def test_build_messages() -> None:
         ("A [1, 3] and [3,2].", [1, 3, 2], []),
         ("A [0] B [4] C [4] D [1].", [1], [0, 4]),
         ("Ignore [1-2], [a] and [ 1 ].", [], []),
+        # gpt-oss style lenticular brackets and fullwidth square brackets
+        (f"A {chr(0x3010)}2{chr(0x3011)}{chr(0x3010)}1, 5{chr(0x3011)}.", [2, 1], [5]),
+        (f"B {chr(0xFF3B)}3{chr(0xFF3D)}.", [3], []),
     ],
 )
 def test_parse_citations(text: str, valid: list[int], invalid: list[int]) -> None:
