@@ -1,0 +1,32 @@
+# BEIR SciFact test split with the corpus chunked by the recursive chunker
+# (256 whitespace tokens, title prepended to every chunk). Compare with
+# retrieval_scifact.yaml, which indexes whole documents. A document's rank is the rank of
+# its best chunk; 200 chunks per query leave enough distinct documents for recall@100.
+name: retrieval_scifact_chunked
+dataset:
+  name: scifact
+  split: test
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+significance: {baseline: e5-large-v2, metric: ndcg@10}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  # fusion settings tuned on whole documents (train split), reused unchanged
+  - type: hybrid
+    name: bm25+bge-m3-tuned
+    components: [bm25, bge-m3]
+    weights: [0.8, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200

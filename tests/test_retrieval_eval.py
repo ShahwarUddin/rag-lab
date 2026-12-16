@@ -7,8 +7,9 @@ from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from rag_lab.cli import app
+from rag_lab.datasets import load_dataset
 from rag_lab.eval.config import RetrievalEvalConfig
-from rag_lab.eval.runner import run_retrieval_eval, write_report
+from rag_lab.eval.runner import make_chunks, run_retrieval_eval, write_report
 
 ROOT = Path(__file__).resolve().parents[1]
 SYNTHETIC = ROOT / "configs" / "retrieval_synthetic.yaml"
@@ -99,6 +100,28 @@ def test_runner_with_chunker(tmp_path: Path) -> None:
     report = run_retrieval_eval(cfg)
     assert report.num_chunks > 6
     assert report.results[0].metrics["recall@10"] == pytest.approx(0.9)
+
+
+def test_make_chunks_prepends_titles() -> None:
+    dataset = load_dataset("synthetic")
+    titles = {d.id: d.title for d in dataset.corpus}
+    chunker = {"name": "fixed", "params": {"size": 4, "overlap": 0}}
+    with_titles = make_chunks(RetrievalEvalConfig.model_validate(_config(chunker=chunker)), dataset)
+    without = make_chunks(
+        RetrievalEvalConfig.model_validate(_config(chunker={**chunker, "prepend_title": False})),
+        dataset,
+    )
+    assert len(with_titles) == len(without) > len(dataset.corpus)
+    for titled, plain in zip(with_titles, without, strict=True):
+        title = titles[plain.doc_id]
+        assert titled.text == (f"{title} {plain.text}" if title else plain.text)
+        assert titled.metadata == plain.metadata
+    # a document that fits in one chunk gets exactly the whole-document text,
+    # so embedding caches are shared with unchunked runs
+    big = {"name": "recursive", "params": {"size": 1000}}
+    single = make_chunks(RetrievalEvalConfig.model_validate(_config(chunker=big)), dataset)
+    whole = make_chunks(RetrievalEvalConfig.model_validate(_config()), dataset)
+    assert [c.text for c in single] == [c.text for c in whole]
 
 
 def test_cli_eval_retrieval(tmp_path: Path) -> None:

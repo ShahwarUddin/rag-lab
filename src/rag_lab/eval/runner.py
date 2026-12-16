@@ -3,7 +3,8 @@
 Output goes to ``<output_dir>/<timestamp>-<name>/``:
 
 - ``results.json``: config, dataset stats, metrics and timings per retriever;
-- ``results.md``: the same metrics as a markdown table;
+- ``results.md``: the same metrics as a markdown table, plus paired significance
+  tests against a baseline when the config has a ``significance`` section;
 - ``rankings.json``: per retriever, query id -> ranked document ids, so fusion
   weights or significance tests can be computed later without re-running models.
 """
@@ -22,6 +23,7 @@ from rag_lab.datasets import RetrievalDataset, load_dataset
 from rag_lab.embedding import get_embedder
 from rag_lab.eval.config import BM25Config, DenseConfig, HybridConfig, RetrievalEvalConfig
 from rag_lab.eval.retrieval import evaluate_retrieval, ranked_doc_ids
+from rag_lab.eval.significance import PairedComparison, compare_runs
 from rag_lab.index import BM25Index, DenseRetriever, HybridRetriever, Retriever
 from rag_lab.models import Chunk
 
@@ -45,6 +47,7 @@ class RetrievalReport:
     dataset_stats: dict[str, int | float]
     num_chunks: int
     results: list[RetrieverResult]
+    comparisons: list[PairedComparison] = field(default_factory=list)
 
     def to_markdown(self, metric_names: list[str] | None = None) -> str:
         """Render the metrics as a markdown table, one row per retriever."""
@@ -65,6 +68,8 @@ class RetrievalReport:
                 f"| {r.name} | " + " | ".join(cells) + f" | {r.build_seconds:.1f} | "
                 f"{r.search_seconds:.1f} |"
             )
+        if self.comparisons:
+            lines += ["", *comparisons_markdown(self.comparisons)]
         return "\n".join(lines) + "\n"
 
     def to_json(self) -> dict[str, Any]:
@@ -82,7 +87,33 @@ class RetrievalReport:
                 }
                 for r in self.results
             ],
+            "significance": [c.to_json() for c in self.comparisons],
         }
+
+
+def comparisons_markdown(comparisons: list[PairedComparison]) -> list[str]:
+    """Markdown lines for paired comparisons that share a baseline and metric."""
+    if not comparisons:
+        return []
+    first = comparisons[0]
+    lines = [
+        f"Paired tests against `{first.baseline}` on {first.metric} over {first.queries} "
+        "queries: delta = system - baseline, 95% bootstrap CI, two-sided randomization p.",
+        "",
+        f"| retriever | {first.metric} | delta | 95% CI | p |",
+        "|---|---:|---:|---|---:|",
+        f"| {first.baseline} (baseline) | {first.baseline_mean:.4f} | | | |",
+    ]
+    for c in comparisons:
+        lines.append(
+            f"| {c.system} | {c.system_mean:.4f} | {c.delta:+.4f} | "
+            f"[{c.ci_low:+.4f}, {c.ci_high:+.4f}] | {_format_p(c.p_value)} |"
+        )
+    return lines
+
+
+def _format_p(p: float) -> str:
+    return "< 0.001" if p < 0.001 else f"{p:.3f}"
 
 
 def _metric_columns(ks: list[int]) -> list[str]:
@@ -90,10 +121,25 @@ def _metric_columns(ks: list[int]) -> list[str]:
 
 
 def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[Chunk]:
-    """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker."""
+    """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker.
+
+    Chunkers only see ``Document.text``. With ``prepend_title`` (the default) each
+    chunk's text becomes ``"title chunk"`` so that chunked and whole-document runs
+    see the same words; the chunk's ``start_char``/``end_char`` still refer to the
+    document text.
+    """
     if config.chunker is not None:
         chunker = get_chunker(config.chunker.name, **config.chunker.params)
-        return chunk_documents(chunker, dataset.corpus)
+        chunks = chunk_documents(chunker, dataset.corpus)
+        if not config.chunker.prepend_title:
+            return chunks
+        titles = {d.id: d.title for d in dataset.corpus if d.title}
+        return [
+            c.model_copy(update={"text": f"{titles[c.doc_id]} {c.text}"})
+            if c.doc_id in titles
+            else c
+            for c in chunks
+        ]
     return [
         Chunk(id=d.id, doc_id=d.id, text=f"{d.title or ''} {d.text}".strip(), position=0)
         for d in dataset.corpus
@@ -147,9 +193,46 @@ def run_retrieval_eval(config: RetrievalEvalConfig) -> RetrievalReport:
         metrics = evaluate_retrieval(rankings, qrels, ks=config.ks)
         results.append(RetrieverResult(spec.name, metrics, build_seconds, search_seconds, rankings))
 
+    comparisons: list[PairedComparison] = []
+    if config.significance is not None:
+        sig = config.significance
+        comparisons = compare_runs(
+            {r.name: r.rankings for r in results},
+            qrels,
+            baseline=sig.baseline,
+            metric=sig.metric,
+            resamples=sig.resamples,
+            seed=sig.seed,
+        )
     return RetrievalReport(
-        config=config, dataset_stats=dataset.stats(), num_chunks=len(chunks), results=results
+        config=config,
+        dataset_stats=dataset.stats(),
+        num_chunks=len(chunks),
+        results=results,
+        comparisons=comparisons,
     )
+
+
+@dataclass
+class SavedRun:
+    """The config, rankings and dataset of a finished ``rag-lab eval retrieval`` run."""
+
+    config: RetrievalEvalConfig
+    rankings: dict[str, dict[str, list[str]]]
+    dataset: RetrievalDataset
+
+
+def load_run(run_dir: Path) -> SavedRun:
+    """Read ``results.json`` and ``rankings.json`` and reload the dataset named in the config."""
+    config = RetrievalEvalConfig.model_validate(
+        json.loads((run_dir / "results.json").read_text(encoding="utf-8"))["config"]
+    )
+    rankings: dict[str, dict[str, list[str]]] = json.loads(
+        (run_dir / "rankings.json").read_text(encoding="utf-8")
+    )
+    ds = config.dataset
+    dataset = load_dataset(ds.name, split=ds.split, limit=ds.limit, corpus_limit=ds.corpus_limit)
+    return SavedRun(config, rankings, dataset)
 
 
 def write_report(report: RetrievalReport, now: datetime | None = None) -> Path:

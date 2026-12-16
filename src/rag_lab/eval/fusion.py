@@ -9,14 +9,13 @@ then copied into a config and evaluated once on the test split.
 from __future__ import annotations
 
 import itertools
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from rag_lab.datasets import load_dataset
-from rag_lab.eval.config import RetrievalEvalConfig
 from rag_lab.eval.retrieval import Qrels, evaluate_retrieval
+from rag_lab.eval.runner import load_run
+from rag_lab.eval.significance import parse_metric
 
 Rankings = Mapping[str, Sequence[str]]
 """query id -> ranked document ids."""
@@ -96,21 +95,14 @@ def tune_from_run(
     The dataset named in the run's config is reloaded for its qrels. The first
     component's weight is swept by :func:`sparse_weight_grid`; the others stay at 1.
     """
-    name, _, cutoff = metric.partition("@")
-    if name not in ("ndcg", "recall", "mrr") or not cutoff.isdigit() or int(cutoff) < 1:
-        raise ValueError(f"metric must look like 'ndcg@10', got {metric!r}")
-    config = RetrievalEvalConfig.model_validate(
-        json.loads((run_dir / "results.json").read_text(encoding="utf-8"))["config"]
-    )
-    saved: dict[str, dict[str, list[str]]] = json.loads(
-        (run_dir / "rankings.json").read_text(encoding="utf-8")
-    )
+    _, cutoff = parse_metric(metric)
+    run = load_run(run_dir)
+    saved = run.rankings
     missing = [c for c in components if c not in saved]
     if missing:
         raise KeyError(f"{missing} not in {run_dir}; available: {sorted(saved)}")
-    ds = config.dataset
-    dataset = load_dataset(ds.name, split=ds.split, limit=ds.limit, corpus_limit=ds.corpus_limit)
-    ks = sorted({*config.ks, int(cutoff)})
+    dataset = run.dataset
+    ks = sorted({*run.config.ks, cutoff})
     rest = [1.0] * (len(components) - 1)
     grid = [(w, *rest) for w, _ in sparse_weight_grid(steps)]
     settings = sweep_rrf([saved[c] for c in components], dataset.qrels, grid, rrf_ks, ks)
