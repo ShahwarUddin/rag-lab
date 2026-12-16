@@ -1,0 +1,41 @@
+# BEIR SciFact test split, chunked as in retrieval_scifact_chunked.yaml: does a
+# bge-reranker-v2-m3 cross-encoder over the top 100 chunks help e5-large-v2 and the tuned
+# BM25 + e5 hybrid? Beyond the top 100, the first-stage order is kept.
+name: retrieval_scifact_rerank
+dataset:
+  name: scifact
+  split: test
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+significance: {baseline: bm25+e5-large-v2-tuned, metric: ndcg@10}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: rerank
+    name: bm25+rerank
+    component: bm25
+    reranker: bge-reranker-v2-m3
+    params: {batch_size: 128}
+    candidates: 100
+  - type: rerank
+    name: e5-large-v2+rerank
+    component: e5-large-v2
+    reranker: bge-reranker-v2-m3
+    params: {batch_size: 128}
+    candidates: 100
+  - type: rerank
+    name: bm25+e5-large-v2-tuned+rerank
+    component: bm25+e5-large-v2-tuned
+    reranker: bge-reranker-v2-m3
+    params: {batch_size: 128}
+    candidates: 100

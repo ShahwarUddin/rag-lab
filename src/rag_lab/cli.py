@@ -137,5 +137,34 @@ def eval_fusion(
     typer.echo(f"\nbest: weights={list(best.weights)} rrf_k={best.rrf_k} {metric}={score:.4f}")
 
 
+@eval_app.command("compare")
+def eval_compare(
+    run_dir: Annotated[
+        Path,
+        typer.Argument(exists=True, file_okay=False, help="A run directory with rankings.json."),
+    ],
+    baseline: Annotated[str, typer.Option(help="Retriever every other one is compared with.")],
+    metric: Annotated[str, typer.Option(help="Per-query metric to test.")] = "ndcg@10",
+    resamples: Annotated[int, typer.Option(min=1, help="Samples per test.")] = 10_000,
+    seed: Annotated[int, typer.Option(help="Random seed.")] = 0,
+) -> None:
+    """Paired significance tests on the saved rankings of a retrieval run (no models are run)."""
+    from rag_lab.eval.runner import comparisons_markdown, load_run
+    from rag_lab.eval.significance import compare_runs, parse_metric
+
+    try:
+        parse_metric(metric)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--metric") from exc
+    run = load_run(run_dir)
+    try:
+        comparisons = compare_runs(
+            run.rankings, run.dataset.qrels, baseline, metric, resamples=resamples, seed=seed
+        )
+    except KeyError as exc:
+        raise typer.BadParameter(str(exc.args[0]), param_hint="--baseline") from exc
+    typer.echo("\n".join(comparisons_markdown(comparisons)))
+
+
 if __name__ == "__main__":
     app()
