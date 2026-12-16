@@ -86,6 +86,11 @@ def parse_citations(text: str, n_contexts: int) -> tuple[list[int], list[int]]:
     return valid, invalid
 
 
+def remove_citations(text: str) -> str:
+    """Replace every citation marker that :func:`parse_citations` reads with a space."""
+    return _CITATION_RE.sub(" ", text)
+
+
 def is_abstention(text: str) -> bool:
     """True when the answer is the prompt's fixed "I don't know" reply."""
     norm = " ".join(text.lower().replace(chr(0x2019), "'").split())  # curly apostrophe

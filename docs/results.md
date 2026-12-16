@@ -221,3 +221,25 @@ A qrels-relevant document was in the top 5 for 15 of the 20 claims.
   request takes about 0.3 s; the `openai` client was sleeping through Groq's 429 responses
   (about 1,800 prompt tokens per request against a tokens-per-minute limit). The generator now
   retries itself and reports `latency_s`, `retries` and `retry_wait_s` separately.
+
+### First LLM-judge scores (2026-12-16)
+
+The same smoke answers judged by `rag_lab.eval.answers` (gpt-oss-120b on Groq,
+`reasoning_effort=low`, judge prompts `v1`; two requests per answer). Groq's on-demand tier
+allows gpt-oss-120b only 100 requests per day, and the quota ran out after 38 of the 60 answers,
+so the qwen3.8-27b answers are not judged yet.
+
+| generator | answers judged | faithfulness (answers with claims) | relevance, non-abstained | relevance, abstained |
+|---|---:|---:|---:|---:|
+| openai/gpt-oss-20b | 20 | 0.80 (11; 3 below 1.0) | 0.94 (9) | 0.00 (11) |
+| openai/gpt-oss-120b | 18 | 0.80 (11; 3 below 1.0) | 0.97 (9) | 0.00 (9) |
+
+- All 76 judge replies were valid JSON in the requested shape; no judge errors.
+- Abstentions get relevance 0 by design, so mean relevance over all answers mostly measures
+  the abstention rate. Reports should show relevance on non-abstained answers next to the
+  abstention rate.
+- **Quota is the constraint for M2.** The end-to-end benchmark (3 retrieval setups x reranker
+  on/off x 2 generators, plus two judge calls per answer) needs several thousand requests,
+  far beyond 100 per day per model on gpt-oss-120b. Groq reports the limit in its headers
+  (`x-ratelimit-limit-requests`, `retry-after`). Since commit 45a321f on `feat/generate`, the
+  retry code gives up at once when the server asks for a wait longer than `max_delay`.

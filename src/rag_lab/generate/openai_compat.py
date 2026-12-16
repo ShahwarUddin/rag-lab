@@ -37,6 +37,28 @@ PROVIDERS: dict[str, Provider] = {
 }
 
 
+def make_client(provider: str, base_url: str | None = None, timeout: float = 120.0) -> Any:
+    """An ``openai.OpenAI`` client for ``provider`` with the client's own retries disabled.
+
+    Raises :class:`rag_lab.env.MissingAPIKeyError` when the provider needs a
+    key that is not configured. Retry with :func:`rag_lab.generate.retry.call_with_retries`.
+    """
+    if provider not in PROVIDERS:
+        raise KeyError(f"unknown provider {provider!r}; available: {sorted(PROVIDERS)}")
+    from openai import OpenAI
+
+    spec = PROVIDERS[provider]
+    key = require_api_key(spec.key_env) if spec.key_env else "EMPTY"
+    return OpenAI(api_key=key, base_url=base_url or spec.base_url, max_retries=0, timeout=timeout)
+
+
+def transient_errors() -> tuple[type[BaseException], ...]:
+    """``openai`` exceptions worth retrying: rate limits, connection errors and 5xx."""
+    import openai
+
+    return (openai.RateLimitError, openai.APIConnectionError, openai.InternalServerError)
+
+
 class OpenAICompatibleGenerator:
     """Answers questions through ``chat.completions`` on any OpenAI-compatible endpoint.
 
@@ -80,27 +102,8 @@ class OpenAICompatibleGenerator:
         self.extra_body = dict(extra_body or {})
         self.max_retries = max_retries
         self._sleep = sleep
-        if retry_on is None:
-            import openai
-
-            retry_on = (
-                openai.RateLimitError,
-                openai.APIConnectionError,
-                openai.InternalServerError,
-            )
-        self._retry_on = retry_on
-        if client is None:
-            from openai import OpenAI
-
-            spec = PROVIDERS[provider]
-            key = require_api_key(spec.key_env) if spec.key_env else "EMPTY"
-            client = OpenAI(
-                api_key=key,
-                base_url=base_url or spec.base_url,
-                max_retries=0,  # retried in generate() so waits stay out of latency_s
-                timeout=timeout,
-            )
-        self._client = client
+        self._retry_on = retry_on if retry_on is not None else transient_errors()
+        self._client = client if client is not None else make_client(provider, base_url, timeout)
 
     @property
     def name(self) -> str:

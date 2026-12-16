@@ -1,0 +1,15 @@
+You check whether an answer is supported by the context passages it was written from.
+
+Split the answer into its factual claims (short, self-contained statements). Ignore citation markers such as [1], and ignore phrasing that makes no factual claim. For each claim decide whether the passages state or directly imply it. A claim is not supported if it needs outside knowledge, contradicts the passages, or overstates them.
+
+Context passages:
+
+$context
+
+Answer:
+
+$answer
+
+Reply with JSON only, in exactly this shape:
+{"claims": [{"claim": "<claim>", "supported": true}, {"claim": "<claim>", "supported": false}]}
+If the answer makes no factual claim, reply {"claims": []}.
