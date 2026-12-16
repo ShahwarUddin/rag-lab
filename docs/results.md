@@ -190,3 +190,34 @@ is the obvious next experiment.
 uv run rag-lab eval retrieval --config configs/retrieval_fiqa_rerank.yaml
 uv run rag-lab eval compare runs/<timestamp>-retrieval_fiqa_rerank --baseline e5-large-v2
 ```
+
+## Generation smoke test (2026-12-16)
+
+A first check of `rag_lab.generate` before the experiment runner exists: the first 20 SciFact
+test claims, BM25 top-5 whole documents (title + abstract), answer prompt `v1`, temperature 0,
+all three Groq chat models (gpt-oss with `reasoning_effort=low`). 60 requests in total; this is
+a sanity check, not a benchmark.
+
+| model | answered and cited | cites a qrels-relevant doc | invalid citations | abstained | mean prompt / completion tokens |
+|---|---:|---:|---:|---:|---:|
+| openai/gpt-oss-20b | 8 / 9 | 8 | 0 | 11 | 1839 / 81 |
+| openai/gpt-oss-120b | 10 / 10 | 10 | 0 | 10 | 1839 / 76 |
+| qwen/qwen3.8-27b | 12 / 12 | 11 | 0 | 8 | 1875 / 59 |
+
+A qrels-relevant document was in the top 5 for 15 of the 20 claims.
+
+### Findings
+
+- **Citation syntax differs by model.** gpt-oss-120b cites as `【1】` rather than `[1]`; with
+  only square brackets parsed, 7 of its 10 answers looked uncited. The parser now also accepts
+  lenticular and fullwidth brackets, and the table above is re-scored with it.
+- **Citations are precise.** Every cited answer but one cites a document judged relevant, and
+  no model cited a passage number that was not in the context.
+- **SciFact claims are not questions.** Models abstain on 8-11 of 20 claims, including some
+  where a relevant document was retrieved, because the prompt asks a question and gets a
+  statement. The end-to-end benchmark should phrase SciFact claims as a question (for example
+  "Is the following claim supported by the passages?") or use FiQA, whose queries are questions.
+- **Latency was hidden back-off.** The median request took 13-15 s in this run, but a single
+  request takes about 0.3 s; the `openai` client was sleeping through Groq's 429 responses
+  (about 1,800 prompt tokens per request against a tokens-per-minute limit). The generator now
+  retries itself and reports `latency_s`, `retries` and `retry_wait_s` separately.
