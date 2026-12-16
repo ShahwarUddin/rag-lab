@@ -43,7 +43,9 @@ def call_with_retries[T](
 
     The delay is the server's ``retry-after`` when given, else exponential
     back-off with jitter (``base_delay * 2**attempt``), capped at ``max_delay``.
-    The last exception is re-raised once retries are exhausted.
+    The last exception is re-raised once retries are exhausted, and at once
+    when the server asks for a wait longer than ``max_delay``: that means a
+    quota such as requests per day is exhausted, and short retries cannot help.
     """
     if max_retries < 0:
         raise ValueError("max_retries must be >= 0")
@@ -53,12 +55,12 @@ def call_with_retries[T](
         try:
             result = fn()
         except retry_on as exc:
-            if attempt == max_retries:
-                raise
             delay = retry_after_seconds(exc)
+            if attempt == max_retries or (delay is not None and delay > max_delay):
+                raise
             if delay is None:
-                delay = base_delay * 2**attempt * (0.5 + random.random() / 2)
-            delay = min(max(delay, 0.0), max_delay)
+                delay = min(base_delay * 2**attempt * (0.5 + random.random() / 2), max_delay)
+            delay = max(delay, 0.0)
             sleep(delay)
             waited += delay
             continue

@@ -59,9 +59,7 @@ def test_retry_after_header_is_used_and_kept_out_of_latency() -> None:
 
 def test_backoff_without_header_is_exponential_and_capped() -> None:
     clock = _Clock()
-    fn = _flaky(
-        clock, [_TransientError(), _TransientError(), _TransientError(), _TransientError("999")]
-    )
+    fn = _flaky(clock, [_TransientError() for _ in range(5)])
     call_with_retries(
         fn,
         (_TransientError,),
@@ -71,11 +69,23 @@ def test_backoff_without_header_is_exponential_and_capped() -> None:
         sleep=clock.sleep,
         clock=clock,
     )
-    first, second, third, capped = clock.sleeps
+    first, second, third, fourth, capped = clock.sleeps
     assert 0.5 <= first <= 1.0
     assert 1.0 <= second <= 2.0
     assert 2.0 <= third <= 4.0
-    assert capped == 10.0
+    assert 4.0 <= fourth <= 8.0
+    assert 8.0 <= capped <= 10.0
+
+
+def test_exhausted_quota_is_not_retried() -> None:
+    # e.g. a requests-per-day limit: the server asks to come back in 14 minutes
+    clock = _Clock()
+    fn = _flaky(clock, [_TransientError("1"), _TransientError("864")])
+    with pytest.raises(_TransientError):
+        call_with_retries(
+            fn, (_TransientError,), max_retries=5, max_delay=60.0, sleep=clock.sleep, clock=clock
+        )
+    assert clock.sleeps == [1.0]
 
 
 def test_gives_up_after_max_retries_and_does_not_retry_other_errors() -> None:
