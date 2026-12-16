@@ -28,7 +28,9 @@ class Answer(BaseModel):
     prompt_version: str
     prompt_tokens: int | None = None
     completion_tokens: int | None = None
-    latency_s: float = Field(ge=0.0)
+    latency_s: float = Field(ge=0.0, description="Duration of the successful request only")
+    retries: int = Field(default=0, ge=0, description="Failed attempts before it")
+    retry_wait_s: float = Field(default=0.0, ge=0.0, description="Back-off slept between attempts")
     finish_reason: str | None = None
 
 
