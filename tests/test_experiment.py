@@ -299,3 +299,64 @@ def test_cli_run_reuses_results_of_the_same_config(
     forced = CliRunner().invoke(app, ["run", "--config", str(config), "--limit", "2", "--force"])
     assert forced.exit_code == 0, forced.output
     assert len(calls) == 2
+
+
+# --- significance ---------------------------------------------------------------
+
+
+def test_significance_config_validation(tmp_path: Path) -> None:
+    ok = _config(tmp_path, judge={"model": "j"}, significance={"baseline": "bm25 -> fake"})
+    assert ok.significance is not None
+    assert ok.significance.metrics == ["faithfulness", "relevance", "answered"]
+    with pytest.raises(ValidationError, match="not a pipeline"):
+        _config(tmp_path, judge={"model": "j"}, significance={"baseline": "nope"})
+    with pytest.raises(ValidationError, match="unknown answer metrics"):
+        _config(
+            tmp_path,
+            judge={"model": "j"},
+            significance={"baseline": "bm25 -> fake", "metrics": ["bleu"]},
+        )
+    with pytest.raises(ValidationError, match="need a judge"):
+        _config(tmp_path, significance={"baseline": "bm25 -> fake"})
+    # the answer rate needs no judge
+    _config(tmp_path, significance={"baseline": "bm25 -> fake", "metrics": ["answered"]})
+
+
+def test_compare_scores_pairs_only_queries_scored_for_both() -> None:
+    from rag_lab.eval.significance import compare_scores
+
+    scores: dict[str, dict[str, float | None]] = {
+        "base": {"a": 0.0, "b": 0.5, "c": None, "d": 1.0},
+        "sys": {"a": 1.0, "b": 1.0, "c": 1.0},  # d missing, c unscored in base
+        "empty": {"c": 1.0},
+    }
+    [c] = compare_scores(scores, "base", "relevance", resamples=200)
+    assert (c.system, c.queries) == ("sys", 2)
+    assert c.baseline_mean == pytest.approx(0.25)
+    assert c.delta == pytest.approx(0.75)
+    assert 0.0 < c.p_value <= 1.0
+    with pytest.raises(KeyError):
+        compare_scores(scores, "nope", "relevance")
+
+
+def test_run_experiment_reports_answer_significance(tmp_path: Path) -> None:
+    cfg = _config(
+        tmp_path,
+        judge={"model": "j"},
+        cache_dir=None,
+        significance={"baseline": "bm25 -> fake", "resamples": 100},
+    )
+    report = run_experiment(
+        cfg, lambda spec: FakeGenerator(), lambda spec: FakeJudge(), log=lambda msg: None
+    )
+    assert [(c.system, c.metric) for c in report.comparisons] == [
+        ("hashing -> fake", "faithfulness"),
+        ("hashing -> fake", "relevance"),
+        ("hashing -> fake", "answered"),
+    ]
+    answered = report.comparisons[2]
+    assert answered.queries == 5
+    assert answered.delta == 0.0  # the fake abstains on the same question in both pipelines
+    assert report.comparisons[0].queries == 4  # faithfulness: abstentions have none
+    assert "Paired tests against `bm25 -> fake`" in report.to_markdown()
+    assert len(report.to_json()["significance"]) == 3

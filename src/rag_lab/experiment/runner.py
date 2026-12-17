@@ -31,6 +31,7 @@ from rag_lab.env import MissingAPIKeyError
 from rag_lab.eval.answers import Judgement, LLMJudge
 from rag_lab.eval.retrieval import evaluate_retrieval
 from rag_lab.eval.runner import build_retriever, chunk_corpus
+from rag_lab.eval.significance import PairedComparison, compare_scores
 from rag_lab.experiment.cache import JsonCache, cache_key
 from rag_lab.experiment.config import (
     ExperimentConfig,
@@ -119,6 +120,7 @@ class ExperimentReport:
     summaries: list[PipelineSummary]
     records: list[Record] = field(repr=False)
     skipped: dict[str, str] = field(default_factory=dict)
+    comparisons: list[PairedComparison] = field(default_factory=list)
 
     def to_json(self) -> dict[str, Any]:
         """A JSON-serialisable summary (per-query records excluded)."""
@@ -140,6 +142,7 @@ class ExperimentReport:
                 for s in self.summaries
             ],
             "skipped": self.skipped,
+            "significance": [c.to_json() for c in self.comparisons],
         }
 
     def to_markdown(self) -> str:
@@ -199,7 +202,46 @@ class ExperimentReport:
             lines.append(f"Judge: `{cfg.judge.provider}/{cfg.judge.model}`.")
         for name, reason in self.skipped.items():
             lines.append(f"Skipped `{name}`: {reason}.")
+        if self.comparisons:
+            lines += ["", *answer_comparisons_markdown(self.comparisons)]
         return "\n".join(lines) + "\n"
+
+
+def answer_comparisons_markdown(comparisons: Sequence[PairedComparison]) -> list[str]:
+    """Markdown lines for paired answer-metric comparisons against one baseline."""
+    if not comparisons:
+        return []
+    lines = [
+        f"Paired tests against `{comparisons[0].baseline}`: delta = pipeline - baseline over "
+        "the queries scored for both, 95% bootstrap CI, two-sided randomization p.",
+        "",
+        "| pipeline | metric | queries | pipeline mean | delta | 95% CI | p |",
+        "|---|---|---:|---:|---:|---|---:|",
+    ]
+    for c in comparisons:
+        p = "< 0.001" if c.p_value < 0.001 else f"{c.p_value:.3f}"
+        lines.append(
+            f"| {c.system} | {c.metric} | {c.queries} | {c.system_mean:.3f} | {c.delta:+.3f} | "
+            f"[{c.ci_low:+.3f}, {c.ci_high:+.3f}] | {p} |"
+        )
+    return lines
+
+
+def per_query_answer_scores(
+    records: Sequence[Record], metric: str
+) -> dict[str, dict[str, float | None]]:
+    """``pipeline -> query id -> score`` for ``faithfulness``, ``relevance`` or ``answered``."""
+    out: dict[str, dict[str, float | None]] = {}
+    for r in records:
+        score: float | None
+        if metric == "answered":
+            score = 0.0 if r.answer.abstained else 1.0
+        elif r.judgement is None:
+            score = None
+        else:
+            score = getattr(r.judgement, metric)
+        out.setdefault(r.pipeline, {})[r.query_id] = score
+    return out
 
 
 def _fmt(value: float | int | None, digits: int = 3) -> str:
@@ -398,6 +440,17 @@ def run_experiment(
                 judge=summarize_judgements(answers, judgements) if judge is not None else None,
             )
         )
+    comparisons: list[PairedComparison] = []
+    sig = config.significance
+    if sig is not None and any(s.name == sig.baseline for s in summaries):
+        for metric in sig.metrics:
+            comparisons += compare_scores(
+                per_query_answer_scores(records, metric),
+                sig.baseline,
+                metric,
+                resamples=sig.resamples,
+                seed=sig.seed,
+            )
     return ExperimentReport(
         config=config,
         dataset_stats=dataset.stats(),
@@ -405,6 +458,7 @@ def run_experiment(
         summaries=summaries,
         records=records,
         skipped=skipped,
+        comparisons=comparisons,
     )
 
 

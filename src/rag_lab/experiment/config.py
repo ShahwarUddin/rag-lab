@@ -69,6 +69,23 @@ class PipelineConfig(_Strict):
         return f"{self.retriever} -> {self.generator}"
 
 
+ANSWER_METRICS = ("faithfulness", "relevance", "answered")
+
+
+class AnswerSignificanceConfig(_Strict):
+    """Paired per-query tests of every pipeline against ``baseline`` on answer metrics.
+
+    ``answered`` is 1 for an answer and 0 for an abstention; ``relevance`` counts an
+    abstention as judged (usually 0); ``faithfulness`` pairs only queries where both
+    answers make a claim. The judge metrics need a ``judge`` section.
+    """
+
+    baseline: str
+    metrics: list[str] = Field(default_factory=lambda: list(ANSWER_METRICS), min_length=1)
+    resamples: int = Field(default=10_000, ge=1)
+    seed: int = 0
+
+
 class ExperimentConfig(_Strict):
     """A RAG experiment: retrieval, generation and judging on one fixed query set."""
 
@@ -86,6 +103,9 @@ class ExperimentConfig(_Strict):
     )
     top_k: int = Field(default=5, ge=1, description="chunks shown to the generator")
     judge: JudgeConfig | None = None
+    significance: AnswerSignificanceConfig | None = Field(
+        default=None, description="paired tests against a baseline pipeline; off when None"
+    )
     workers: int = Field(default=1, ge=1, description="concurrent queries per pipeline")
     cache_dir: Path | None = Field(
         default=Path("runs/cache"), description="embeddings, answers and judgements; None is off"
@@ -106,6 +126,15 @@ class ExperimentConfig(_Strict):
         names = [p.name for p in self.resolved_pipelines]
         if len(set(names)) != len(names):
             raise ValueError("duplicate pipelines")
+        if self.significance is not None:
+            sig = self.significance
+            if sig.baseline not in names:
+                raise ValueError(f"significance baseline {sig.baseline!r} is not a pipeline")
+            unknown = [m for m in sig.metrics if m not in ANSWER_METRICS]
+            if unknown:
+                raise ValueError(f"unknown answer metrics {unknown}; use {list(ANSWER_METRICS)}")
+            if self.judge is None and set(sig.metrics) - {"answered"}:
+                raise ValueError("faithfulness and relevance tests need a judge section")
         if self.question_template is not None and "{query}" not in self.question_template:
             raise ValueError("question_template must contain '{query}'")
         return self

@@ -16,6 +16,7 @@ chunker:
   params: {size: 256, overlap: 32, unit: tokens}
 top_k: 5
 workers: 16
+significance: {baseline: bm25 -> qwen2.5-32b}
 retrievers:
   - {type: bm25, name: bm25}
   - {type: dense, name: e5, embedder: e5-large-v2, params: {batch_size: 64}}
