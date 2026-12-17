@@ -300,3 +300,62 @@ negation; the same without a template phrase; the question added to the prompt).
 most of the adjudicated answers but turned 1-2 answers that both judges had scored 1.0 into
 0.0 or 0.67. On 30 answers that is a trade, not an improvement, so no new judge prompt was
 committed. Fixing this needs a larger hand-labelled set covering refuting answers.
+
+## End-to-end benchmark on SciFact, local inference (2026-12-17)
+
+`configs/rag_scifact_e2e.yaml`: 100 SciFact test claims, 256-token chunks, three first-stage
+retrievers (BM25, e5-large-v2, the tuned BM25 + e5 hybrid), each with and without the
+bge-reranker-v2-m3 cross-encoder over the top 100, top 5 chunks to Qwen2.5-32B-Instruct-AWQ
+or Qwen2.5-7B-Instruct (answer prompt `v2`), judged by the 32B model (judge prompts `v1`).
+1,200 answers and about 2,400 judge calls, all on local vLLM; about 13 minutes with 16
+concurrent queries. No paid API was used.
+
+| pipeline | nDCG@5 | recall@5 | abstained | faithfulness | relevance | relevance (answered) | latency s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bm25 -> 32b | 0.716 | 0.795 | 41% | 0.858 | 0.545 | 0.915 | 9.6 |
+| bm25 -> 7b | 0.716 | 0.795 | 37% | 0.811 | 0.578 | 0.893 | 3.8 |
+| e5 -> 32b | 0.750 | 0.795 | 34% | 0.859 | 0.585 | 0.886 | 7.5 |
+| e5 -> 7b | 0.750 | 0.795 | 38% | 0.815 | 0.575 | 0.899 | 3.6 |
+| hybrid -> 32b | 0.767 | 0.818 | 33% | 0.833 | 0.610 | 0.903 | 10.8 |
+| hybrid -> 7b | 0.767 | 0.818 | 34% | 0.829 | 0.598 | 0.883 | 3.7 |
+| bm25+rerank -> 32b | 0.775 | 0.828 | 34% | 0.853 | 0.613 | 0.928 | 13.9 |
+| bm25+rerank -> 7b | 0.775 | 0.828 | 35% | 0.826 | 0.613 | 0.904 | 3.9 |
+| e5+rerank -> 32b | 0.766 | 0.818 | 34% | 0.879 | 0.590 | 0.894 | 13.4 |
+| e5+rerank -> 7b | 0.766 | 0.818 | 34% | 0.809 | 0.637 | 0.902 | 3.9 |
+| hybrid+rerank -> 32b | 0.771 | 0.818 | 35% | 0.841 | 0.590 | 0.908 | 14.3 |
+| hybrid+rerank -> 7b | 0.771 | 0.818 | 34% | 0.804 | 0.630 | 0.902 | 3.8 |
+
+Every non-abstained answer but two cited a passage; no answer cited a passage number outside
+the context.
+
+Paired tests per query (randomization p, 95% bootstrap CI; relevance and answer rate over
+all 100 claims, faithfulness over claims where both answers have one):
+
+| comparison | faithfulness delta (p) | relevance delta (p) | answered delta (p) |
+|---|---:|---:|---:|
+| 32b vs 7b, bm25 | +0.057 (0.28) | -0.032 (0.33) | -0.04 (0.42) |
+| 32b vs 7b, hybrid | +0.013 (0.81) | +0.012 (0.75) | +0.01 (1.00) |
+| 32b vs 7b, bm25+rerank | +0.038 (0.55) | +0.000 (1.00) | +0.01 (1.00) |
+| bm25+rerank vs bm25, 32b | +0.068 (0.03) | +0.068 (0.04) | +0.07 (0.11) |
+| hybrid vs bm25, 32b | +0.017 (0.60) | +0.065 (0.02) | +0.08 (0.04) |
+| bm25+rerank vs bm25, 7b | +0.034 (0.43) | +0.035 (0.23) | +0.02 (0.72) |
+| hybrid vs bm25, 7b | +0.011 (0.82) | +0.020 (0.50) | +0.03 (0.45) |
+
+### Findings
+
+- **The 7B generator is as good as the 32B on this task.** No difference between them is
+  significant on any metric or retriever; the 32B leads on mean faithfulness in all six rows
+  (by 0.004-0.070) but each gap is within noise at 100 claims. The 32B is also the judge, so
+  any self-preference would favour it.
+- **Retrieval quality carries through, weakly.** The retrievers that rank better (nDCG@5
+  0.77 vs 0.72 for BM25) give the 32B generator more relevant answers and fewer abstentions
+  (p 0.02-0.04). These are 21 uncorrected tests, so treat single p-values near 0.03 as
+  suggestive. Among the five stronger retrievers, no answer metric separates them.
+- **A third of the claims still end in "I don't know"** with every retriever, while recall@5
+  is about 0.8. Part of that is honest (the retrieved passages mention the topic but do not
+  settle the claim). The abstention rate is the biggest lever left on answer relevance.
+- **Latency here is not a model property.** Both generators and the judge shared one GPU
+  with 16 concurrent queries, and the 32B served judge calls at the same time, so the 32B
+  latencies (8-14 s) include queueing. Measure latency in a separate, unloaded run.
+- **Faithfulness is a lower bound for refuting answers**, as the judge cross-check showed;
+  pipelines that refute more claims are penalised slightly.
