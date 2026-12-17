@@ -359,3 +359,41 @@ all 100 claims, faithfulness over claims where both answers have one):
   latencies (8-14 s) include queueing. Measure latency in a separate, unloaded run.
 - **Faithfulness is a lower bound for refuting answers**, as the judge cross-check showed;
   pipelines that refute more claims are penalised slightly.
+
+## End-to-end benchmark on FiQA, local inference (2026-12-17)
+
+`configs/rag_fiqa_e2e.yaml`: 100 FiQA test questions (asked verbatim), 256-token chunks,
+BM25, e5-large-v2, the tuned hybrid and e5 + reranker, top 5 chunks to Qwen2.5-32B-AWQ or
+Qwen2.5-7B (answer prompt `v2`), judged by the 32B model. About 14 minutes on local vLLM.
+
+| pipeline | nDCG@5 | abstained | faithfulness | relevance | relevance (answered) | latency s |
+|---|---:|---:|---:|---:|---:|---:|
+| bm25 -> 32b | 0.208 | 43% | 0.966 | 0.415 | 0.719 | 7.4 |
+| bm25 -> 7b | 0.208 | 20% | 0.949 | 0.495 | 0.619 | 2.9 |
+| e5 -> 32b | 0.418 | 35% | 0.997 | 0.505 | 0.769 | 6.0 |
+| e5 -> 7b | 0.418 | 8% | 0.969 | 0.603 | 0.649 | 3.0 |
+| hybrid -> 32b | 0.415 | 34% | 0.997 | 0.510 | 0.773 | 6.3 |
+| hybrid -> 7b | 0.415 | 8% | 0.971 | 0.640 | 0.696 | 2.9 |
+| e5+rerank -> 32b | 0.421 | 31% | 1.000 | 0.535 | 0.768 | 8.0 |
+| e5+rerank -> 7b | 0.421 | 7% | 0.952 | 0.627 | 0.675 | 3.1 |
+
+The paired tests against `bm25 -> 32b` are in `runs/rag_fiqa_e2e-9bcaaf69b664/results.md`.
+Highlights: every dense or hybrid pipeline beats it on relevance (32B +0.09 to +0.12, p
+0.007-0.06; 7B +0.19 to +0.23, p < 0.001); no faithfulness difference is significant.
+
+### Findings
+
+- **The generators trade answer rate for answer quality.** On FiQA the 7B model answers
+  92-93% of questions with a dense retriever, while the 32B answers 65-69%. The 7B wins on mean
+  relevance (abstentions count as 0), but its non-abstained answers are rated lower (0.65-0.70
+  vs 0.77) and slightly less faithful. Which one is "better" depends on the cost of a wrong
+  answer versus a refusal; reports should keep showing both columns. On SciFact the two
+  abstained equally, so this is a property of open questions, not of the model alone.
+- **Retrieval matters more here than on SciFact.** BM25 is far behind on FiQA (nDCG@5 0.21
+  vs 0.42), and that gap carries through to the answers: the 32B abstains more and is rated
+  less relevant with BM25 contexts. Among e5, the hybrid and e5 + reranker, answer metrics do
+  not separate, just as their retrieval scores do not.
+- **Faithfulness is near the ceiling (0.95-1.00).** FiQA answers paraphrase forum posts, and
+  the judge seldom finds an unsupported claim. It is the least informative metric here.
+- The 32B is also the judge, so its lead on relevance (answered) could include
+  self-preference; the Groq cross-check above found the two judges close on relevance.
