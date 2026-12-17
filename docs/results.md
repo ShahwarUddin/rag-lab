@@ -243,3 +243,60 @@ so the qwen3.8-27b answers are not judged yet.
   far beyond 100 per day per model on gpt-oss-120b. Groq reports the limit in its headers
   (`x-ratelimit-limit-requests`, `retry-after`). Since commit 45a321f on `feat/generate`, the
   retry code gives up at once when the server asks for a wait longer than `max_delay`.
+
+## Experiment runner and answer prompt v2 (2026-12-17)
+
+`rag-lab run --config configs/rag_*.yaml` runs a whole pipeline from one YAML file: dataset and
+chunker, retrievers (the same section as retrieval configs), generators, an optional judge and
+a retriever x generator grid. Runs are written to `runs/<name>-<config hash>/` and reused unless
+`--force`; answers and judgements are cached by request content, so an interrupted run resumes
+and adding a pipeline only pays for the new one. All runs below used local vLLM servers
+(Qwen2.5-32B-Instruct-AWQ, Qwen2.5-7B-Instruct) on 256-token chunks, top 5 chunks per answer.
+
+SciFact claims are asked through a dataset question template ("Is the following scientific
+claim supported or refuted by the passages? ... Claim: ..."). Even so, Qwen2.5-32B with answer
+prompt `v1` abstained on 54% of 50 claims. Reading the answers showed why: `v1` offers only
+"answer from the passages" or "I don't know", and the model chose "I don't know" when the
+passages *refute* the claim, sometimes followed by the refutation itself. Prompt `v2` adds one
+rule: a contradiction of the question or its premise is an answer, to be cited.
+
+`configs/rag_scifact_prompts.yaml`, 50 claims, e5-large-v2, generator and judge Qwen2.5-32B:
+
+| answer prompt | abstained | cited | faithfulness | relevance | relevance (answered) |
+|---|---:|---:|---:|---:|---:|
+| v1 | 54% | 100% | 0.888 | 0.495 | 0.924 |
+| v2 | 28% | 100% | 0.907 | 0.675 | 0.938 |
+
+13 claims moved from abstained to answered and none the other way; 12 of those 13 answers
+say that the passages refute the claim. `v1` stays the default so earlier runs stay
+comparable; configs opt in with `prompt_version: v2`.
+
+### Judge cross-check (2026-12-17)
+
+The first 30 non-abstained `v2` answers above were re-judged by gpt-oss-120b on Groq
+(`reasoning_effort=low`, 60 requests) and compared with the local Qwen2.5-32B judge (judge
+prompts `v1` for both).
+
+| | local Qwen2.5-32B | Groq gpt-oss-120b |
+|---|---:|---:|
+| mean faithfulness | 0.922 | 0.866 |
+| answers scored fully faithful | 26 / 30 | 22 / 30 |
+| mean relevance | 0.933 | 0.992 |
+
+The judges agree on "fully faithful or not" for 24 of 30 answers (80%) and give the same
+relevance on 23 of 30. Per-answer correlation is low (Pearson 0.27 for faithfulness, 0.31 for
+relevance), but scores cluster at 1.0, so that says little. I read the 7 answers where
+faithfulness differed: the local judge was right on 3, Groq on 2 and both were wrong on 3.
+
+The main failure is systematic and affects both judges: **an answer that refutes the claim
+in the question gets penalised for that claim.** The faithfulness prompt sees only passages
+and answer, so when the answer quotes "Basophils counteract SLE" in order to reject it, the
+judge lists the quote as a claim of the answer and marks it unsupported. This lowers
+faithfulness for exactly the refuting answers that prompt `v2` produces. So the `v2` vs `v1`
+faithfulness gap above is, if anything, understated.
+
+I tried three rewordings of the faithfulness prompt (rejected statements listed as their
+negation; the same without a template phrase; the question added to the prompt). Each fixed
+most of the adjudicated answers but turned 1-2 answers that both judges had scored 1.0 into
+0.0 or 0.67. On 30 answers that is a trade, not an improvement, so no new judge prompt was
+committed. Fixing this needs a larger hand-labelled set covering refuting answers.
