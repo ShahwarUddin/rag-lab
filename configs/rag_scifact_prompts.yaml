@@ -1,0 +1,31 @@
+# Answer prompt v1 vs v2 on 50 SciFact claims: v1 offers only "answer from the passages" or
+# "I don't know", and Qwen2.5-32B picks "I don't know" when the passages refute a claim; v2
+# says that a contradiction is an answer. Same retriever, generator and judge (local vLLM,
+# start command in rag_scifact_smoke.yaml).
+name: rag_scifact_prompts
+dataset:
+  name: scifact
+  split: test
+  limit: 50
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+top_k: 5
+workers: 8
+retrievers:
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+generators:
+  - name: qwen2.5-32b-v1
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v1}
+  - name: qwen2.5-32b-v2
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v2}
+judge:
+  provider: vllm
+  model: qwen2.5-32b-awq
+  base_url: http://127.0.0.1:8001/v1
