@@ -25,11 +25,13 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
   - [x] speed up BM25 search: postings as precomputed numpy arrays plus partial top-k sort; fiqa test search 17.2 s -> 0.6 s with identical rankings (on `main`)
   - [ ] chunked-corpus benchmark (recursive chunker, 256 tokens) to check whether chunking changes the ranking of retrievers before M2 uses chunks for generation
     - [x] run on both datasets: the ranking of retrievers is unchanged; chunks now keep document titles (`prepend_title`, default on); 128-token chunks hurt BM25 (PR #10)
-    - [ ] re-tune RRF weights on chunked dev/train splits (the whole-document weights were reused)
+    - [x] re-tune RRF weights on chunked dev/train splits: the sweep now fuses chunk rankings exactly as the hybrid does; the whole-document weights transfer (only FiQA BM25 + e5 moves 0.5 -> 0.4, -0.002 on test, p = 0.28), on branch `feat/chunk-fusion` (awaiting review)
+    - [ ] 128-token chunks: re-tune fusion with the chunk-level sweep (the FiQA fusion gain vanished with whole-document weights)
 
 ## M2: generation and evaluation (week of Dec 19)
 - [x] `rag_lab.rerank`: `Reranker` protocol, `RerankingRetriever`, `CrossEncoderReranker` (bge-reranker-v2-m3 offline), a model-free `overlap` reranker, a `rerank` retriever type in eval configs, FiQA/SciFact benchmark in `docs/results.md` (PR #9). The Cohere reranker is dropped (no key).
-  - [ ] fuse the reranker rank with the first-stage rank (tuned on dev/train); on FiQA, reranking the hybrid's candidates scored lower than reranking e5's
+  - [x] fuse the reranker rank with the first-stage rank (tuned on dev/train): +0.020 / +0.030 nDCG@10 over reranking alone on FiQA (p < 0.001), about +0.01 on SciFact (n.s.); best 0.473 FiQA, 0.756 SciFact, on branch `feat/chunk-fusion` (awaiting review)
+  - [ ] use the fused reranked retrievers in the end-to-end benchmark
 - [x] `rag_lab.generate`: `Generator` protocol, versioned answer prompt with citation markers, one `OpenAICompatibleGenerator` for OpenAI, Groq and local vLLM by base URL, own retries with `latency_s` / `retries` / `retry_wait_s`; providers without a key are skipped (PR #8)
   - [x] local Qwen2.5-32B-Instruct-AWQ and Qwen2.5-7B-Instruct on vLLM from a separate tool environment (not in `uv.lock`)
   - [x] answer prompt `v2`: a contradiction of the question is an answer; SciFact abstentions 54% -> 28% at the same faithfulness, on branch `feat/experiment-runner` (awaiting review); tick when merged
@@ -37,7 +39,8 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
   - [x] `LLMJudge`, exact match, token F1, prompts `v1`, first judge scores (PR #7)
   - [x] check the judge against a second model: local Qwen2.5-32B vs Groq gpt-oss-120b on 30 SciFact answers agree on "fully faithful" for 80%; disagreements adjudicated by hand (`docs/results.md`, on `feat/experiment-runner`)
   - [ ] faithfulness prompt `v2`: both judges penalise answers that refute the question's claim (they list the rejected claim as the answer's own); three rewordings traded errors on 30 answers. Needs a hand-labelled set of about 60 answers, half of them refutations, before a new prompt is adopted
-  - [ ] abstention detection: answers that start with the fixed "I don't know" sentence and then answer anyway count as abstentions (6 of 50 with prompt `v1`)
+  - [x] abstention detection: answers that start with the fixed "I don't know" sentence and then answer anyway now count as answered (`classify_abstention`, 230 hand-labelled continuations as a fixture: no false answers, 9 of 12 recovered); prompt `v1` SciFact abstentions 54% -> 44%, prompt `v2` runs change by at most one answer per pipeline
+    - [ ] the runner's answer cache stores the old `abstained` flag: re-derive it from the text when summarising (on `feat/experiment-runner` after merge)
 - [x] Experiment runner: YAML config describes the whole pipeline; runs are cached by config hash; outputs JSON + markdown; `rag-lab run --config ...`, on branch `feat/experiment-runner` (awaiting review); tick when merged
   - [x] per-dataset question template (SciFact claims asked as "supported or refuted?")
   - [x] relevance on non-abstained answers next to the abstention rate; citation rate; answer and judgement caches keyed by request content
@@ -45,7 +48,7 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 - [x] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on 100 SciFact claims, plus a 4 x 2 grid on 100 FiQA questions, all on local vLLM; tables and findings in `docs/results.md` (on `feat/experiment-runner`)
   - [ ] README summary table once the judge prompt question above is settled
   - [ ] latency in an unloaded run (the benchmark shared the GPU between generators and judge)
-  - [ ] lower the abstention rate: about a third of SciFact claims end in "I don't know" with every retriever (recall@5 about 0.8)
+  - [ ] lower the abstention rate: about a third of SciFact claims end in "I don't know" with every retriever (recall@5 about 0.8); the improved detector confirms these are real abstentions, not detection errors
 
 ## M3: agentic mode and demo (week of Dec 26)
 - [ ] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step
