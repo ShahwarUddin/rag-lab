@@ -222,6 +222,50 @@ uv run rag-lab eval retrieval --config configs/retrieval_fiqa_rerank.yaml
 uv run rag-lab eval compare runs/<timestamp>-retrieval_fiqa_rerank --baseline e5-large-v2
 ```
 
+### Fusing the reranked order with the first stage (2026-12-18)
+
+**Setup.** A reranked list is fused with its own first-stage list by RRF: a `hybrid` over
+`[first stage, first stage -> rerank]`. The weights were tuned on the chunked FiQA dev and
+SciFact train splits (`configs/retrieval_{fiqa_dev,scifact_train}_rerank.yaml`) with the
+chunk-level sweep. Each list's weight was swept from 0 to 1 with the other fixed at 1, for
+`rrf_k` 10 and 60. Chosen settings (first stage, reranked, `rrf_k`): FiQA e5 0.8 / 1 / 10,
+FiQA hybrid 1 / 1 / 10, SciFact e5 1 / 1 / 10, SciFact hybrid 1 / 0.8 / 60. Near equal
+weights the optimum is flat. Lowering the reranked list's weight costs more (FiQA e5: 0.480
+at 0.5 vs 0.499 at the best). In every sweep, either list alone scores lowest. They were evaluated
+once on test (`+fused` rows in `configs/retrieval_{fiqa,scifact}_rerank.yaml`).
+
+nDCG@10 on test, and the paired test of the fused pipeline against the same reranked pipeline
+without fusion:
+
+| pipeline | FiQA | fused vs reranked only | SciFact | fused vs reranked only |
+|---|---:|---|---:|---|
+| BM25 + e5 tuned (no reranker) | 0.440 | | 0.737 | |
+| e5 -> rerank | 0.454 | | 0.737 | |
+| e5 -> rerank, fused with e5 | **0.473** | +0.020 [+0.008, +0.031], p < 0.001 | 0.749 | +0.011 [-0.006, +0.029], p = 0.21 |
+| hybrid -> rerank | 0.438 | | 0.745 | |
+| hybrid -> rerank, fused with hybrid | 0.468 | +0.030 [+0.018, +0.043], p < 0.001 | **0.756** | +0.012 [-0.009, +0.032], p = 0.26 |
+
+Against the tuned hybrid without a reranker, the best fused pipeline gains +0.033 on FiQA
+(p < 0.001) and +0.019 on SciFact (p = 0.017). Before fusion, no reranked setup beat it
+significantly.
+
+**Findings.**
+- **Fusing the reranker with the first stage beats either alone.** On FiQA it adds +0.020 to
+  e5 -> rerank and +0.030 to hybrid -> rerank, both significant. On SciFact it adds about +0.01,
+  in the same direction but not significant on 300 queries. The first stage carries signal
+  that the cross-encoder throws away.
+- **It repairs the hybrid case.** Reranking the hybrid's candidates used to lose to reranking
+  e5's on FiQA (0.438 vs 0.454). With fusion the two are close (0.468 vs 0.473), which fits
+  the earlier guess that the reranker over-promotes some lexically matching chunks. That is
+  not tested directly.
+- **No extra cost.** The reranker runs once, and fusion takes milliseconds. (The test runs
+  above rerank twice only because the config builds the fused hybrid from scratch.)
+
+**Implications for M2:** for reranked pipelines, use the fused variant. On FiQA that is e5 ->
+rerank fused with e5 (0.473); on SciFact, hybrid -> rerank fused with the hybrid (0.756).
+At the tuned `rrf_k`, equal weights come within 0.005 of the tuned weights in all four
+dev/train sweeps, so they are a reasonable default elsewhere.
+
 ## Generation smoke test (2026-12-16)
 
 A first check of `rag_lab.generate` before the experiment runner exists: the first 20 SciFact

@@ -39,3 +39,17 @@ retrievers:
     reranker: bge-reranker-v2-m3
     params: {batch_size: 128}
     candidates: 100
+  # fuse the reranked order with the first-stage order; weights tuned on the
+  # train split (retrieval_scifact_train_rerank.yaml)
+  - type: hybrid
+    name: e5-large-v2+rerank+fused
+    components: [e5-large-v2, e5-large-v2+rerank]
+    weights: [1.0, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned+rerank+fused
+    components: [bm25+e5-large-v2-tuned, bm25+e5-large-v2-tuned+rerank]
+    weights: [1.0, 0.8]
+    rrf_k: 60
+    candidates: 200
