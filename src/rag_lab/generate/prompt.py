@@ -10,6 +10,7 @@ import re
 from collections.abc import Sequence
 from functools import cache
 from importlib import resources
+from typing import Literal
 
 from rag_lab.models import Chunk
 
@@ -91,7 +92,73 @@ def remove_citations(text: str) -> str:
     return _CITATION_RE.sub(" ", text)
 
 
+AbstentionKind = Literal["answer", "bare", "explained", "answered"]
+
+# What follows the fixed sentence decides whether the answer really abstains. The
+# patterns were fitted on 230 hand-labelled continuations from SciFact and FiQA runs
+# (``tests/fixtures/abstentions.jsonl``); most explain what the passages lack, a few
+# go on to refute the claim or answer the question.
+_INCONCLUSIVE_RE = re.compile(
+    r"\b(?:cannot|can ?not|can't|unable to)\s+(?:be\s+)?(?:\w+\s+){0,2}?"
+    r"(?:supported?|refuted?|confirm(?:ed)?|determined?)\b"
+    r"|\bneither\s+(?:\w+\s+)?(?:supported|confirmed)\s+nor\s+refuted\b"
+    r"|\bnot\s+(?:\w+\s+)?supported\s+or\s+refuted\b"
+    r"|\bno\s+(?:\w+\s+)?(?:support|evidence)\s+(?:or|nor)\s+refut"
+    r"|\b(?:insufficient|not enough)\s+(?:\w+\s+)?information\b"
+    r"|\bno\s+information\s+to\s+support\b"
+)
+_VERDICT_RE = re.compile(
+    r"\bcontrary to\b|\bcontradict"
+    r"|\b(?:is|are)\s+not\s+supported\s+by\b"
+    r"|\b(?:do|does)\s+not\s+support\s+the\s+claim\b"
+)
+_LACKING_RE = re.compile(
+    r"\b(?:do|does|did)\s+not\s+(?:\w+\s+){0,2}?"
+    r"(?:mention|provide|contain|discuss|address|specify|compare|define|give|state|make|"
+    r"include|cover|extend|say|indicate|confirm|comment|offer|explain|establish|"
+    r"specifically|directly|explicitly)\b"
+    r"|\bnone\s+(?:of|\w+ly)\b"
+    r"|\bno\s+(?:\w+\s+)?(?:information|mention|data|statement|details?)\b"
+    r"|\bnot\s+(?:\w+\s+)?(?:mentioned|specified|addressed|provided|stated|given|discussed)\b"
+)
+
+
+def _normalise(text: str) -> str:
+    return " ".join(text.replace(chr(0x2019), "'").split())  # curly apostrophe
+
+
+def classify_abstention(text: str) -> AbstentionKind:
+    """Say whether ``text`` abstains with the prompt's fixed "I don't know" sentence.
+
+    - ``"answer"``: the text does not start with the fixed sentence;
+    - ``"bare"``: the fixed sentence and nothing else;
+    - ``"explained"``: the fixed sentence followed by what the passages lack;
+    - ``"answered"``: the fixed sentence followed by an answer anyway: a refutation
+      of the question's claim, or a reply that never says information is missing.
+
+    The rules are conservative: a continuation that both answers and says what is
+    missing counts as explained, so the answer rate is not overstated.
+    """
+    norm = _normalise(text)
+    head = ABSTAIN_TEXT.rstrip(".")
+    if not norm.lower().startswith(head.lower()):
+        return "answer"
+    tail = remove_citations(norm[len(head) :].lstrip(". ")).strip()
+    tail = " ".join(tail.split())
+    if not tail:
+        return "bare"
+    lower = tail.lower()
+    if _INCONCLUSIVE_RE.search(lower):
+        return "explained"
+    if _VERDICT_RE.search(lower):
+        return "answered"
+    return "explained" if _LACKING_RE.search(lower) else "answered"
+
+
 def is_abstention(text: str) -> bool:
-    """True when the answer is the prompt's fixed "I don't know" reply."""
-    norm = " ".join(text.lower().replace(chr(0x2019), "'").split())  # curly apostrophe
-    return norm.startswith(ABSTAIN_TEXT.lower().rstrip("."))
+    """True when the answer abstains: the fixed "I don't know" reply, alone or explained.
+
+    An answer that starts with the fixed sentence and then answers anyway is not an
+    abstention; see :func:`classify_abstention`.
+    """
+    return classify_abstention(text) in ("bare", "explained")
