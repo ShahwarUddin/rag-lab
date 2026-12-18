@@ -8,6 +8,7 @@ from rag_lab.cli import app
 from rag_lab.eval.config import RetrievalEvalConfig
 from rag_lab.eval.fusion import (
     best_setting,
+    fuse_chunk_rankings,
     fuse_doc_rankings,
     sparse_weight_grid,
     sweep_rrf,
@@ -101,3 +102,67 @@ def test_cli_eval_fusion(tmp_path: Path) -> None:
     assert result.stdout.count("| 0.5, 1 |") == 2
     assert runner.invoke(app, ["eval", "fusion", str(run_dir), "-c", "bm25"]).exit_code != 0
     assert runner.invoke(app, [*args, "--metric", "bogus"]).exit_code != 0
+
+
+def test_fuse_chunk_rankings_hand_computed() -> None:
+    chunk_doc = {"a#0": "a", "a#1": "a", "b#0": "b", "c#0": "c"}
+    lists = [["a#0", "b#0", "a#1"], ["a#1", "c#0"]]
+    # a#1: 1/3 + 1/1, a#0: 1/1, b#0 and c#0: 1/2 each (b#0 seen first)
+    assert fuse_chunk_rankings(lists, [1.0, 1.0], 0, chunk_doc, depth=4) == ["a", "b", "c"]
+    # the two best chunks both belong to a
+    assert fuse_chunk_rankings(lists, [1.0, 1.0], 0, chunk_doc, depth=2) == ["a"]
+    # document-level fusion of the same lists ranks b and c differently
+    assert fuse_doc_rankings([["a", "b"], ["a", "c"]], [1.0, 1.0], 0) == ["a", "b", "c"]
+    with pytest.raises(ValueError):
+        fuse_chunk_rankings(lists, [1.0, 1.0], 0, chunk_doc, depth=0)
+
+
+def _chunked_run(tmp_path: Path) -> Path:
+    cfg = RetrievalEvalConfig.model_validate(
+        {
+            "name": "synthetic_chunked",
+            "dataset": {"name": "synthetic"},
+            "chunker": {"name": "fixed", "params": {"size": 4, "overlap": 1, "unit": "tokens"}},
+            "ks": [1, 3, 5],
+            "candidates": 6,
+            "cache_dir": None,
+            "output_dir": str(tmp_path),
+            "retrievers": [
+                {"type": "bm25", "name": "bm25"},
+                {"type": "dense", "name": "hashing", "embedder": "hashing", "params": {"dim": 64}},
+                {
+                    "type": "hybrid",
+                    "name": "hybrid",
+                    "components": ["bm25", "hashing"],
+                    "weights": [0.5, 1.0],
+                    "rrf_k": 10,
+                    "candidates": 6,
+                },
+            ],
+        }
+    )
+    return write_report(run_retrieval_eval(cfg))
+
+
+def test_tune_from_chunked_run_reproduces_the_hybrid(tmp_path: Path) -> None:
+    run_dir = _chunked_run(tmp_path)
+    chunk_rankings = json.loads((run_dir / "chunk_rankings.json").read_text())
+    assert set(chunk_rankings) == {"bm25", "hashing", "hybrid"}
+    assert all(len(r) == 6 for r in chunk_rankings["hashing"].values())
+    settings, _ = tune_from_run(run_dir, ["bm25", "hashing"], metric="ndcg@3", steps=2, rrf_ks=[10])
+    swept = next(s for s in settings if s.weights == (0.5, 1.0))
+    saved = json.loads((run_dir / "results.json").read_text())["results"]
+    hybrid = next(r for r in saved if r["name"] == "hybrid")["metrics"]
+    assert swept.metrics == pytest.approx(hybrid)
+
+
+def test_whole_document_run_saves_no_chunk_rankings(tmp_path: Path) -> None:
+    assert not (_synthetic_run(tmp_path) / "chunk_rankings.json").exists()
+
+
+def test_cli_eval_fusion_says_when_it_fuses_chunks(tmp_path: Path) -> None:
+    run_dir = _chunked_run(tmp_path)
+    args = ["eval", "fusion", str(run_dir), "-c", "bm25", "-c", "hashing", "--steps", "2"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "Fusing chunk rankings" in result.stdout
