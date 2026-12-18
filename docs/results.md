@@ -138,6 +138,37 @@ BM25 + e5-large-v2 (the tuned whole-document fusion settings carry over) and fet
 which gives at least 145 distinct documents per query, so the reranker gets enough
 candidates.
 
+### Re-tuning fusion on chunks (2026-12-18)
+
+**Question.** Do the RRF weights tuned on whole documents still hold for 256-token chunks?
+
+**Method fix first.** On a chunked corpus the hybrid fuses *chunk* rankings and then ranks
+each document by its best fused chunk. `rag-lab eval fusion` used to sweep over the saved
+*document* rankings, which is a different function. Chunked runs now also save
+`chunk_rankings.json`, and the sweep fuses chunks exactly as the hybrid does. A unit test
+checks that the sweep reproduces the hybrid's metrics. On 256-token chunks the old shortcut
+was close: on the dev/train splits it misjudged nDCG@10 by at most 0.0008. It picked a different
+weight in one of four cases (SciFact BM25 + e5: 0.5 instead of 0.4, a 0.002 loss on train).
+
+**Setup.** `configs/retrieval_fiqa_dev_chunked.yaml` and
+`configs/retrieval_scifact_train_chunked.yaml` (same chunker and depth as the test configs),
+swept with `-c bm25 -c <dense> --rrf-k 10 --rrf-k 60`.
+
+| pair | whole-document weights (BM25, `rrf_k`) | chunk-tuned weights | dev/train nDCG@10 |
+|---|---|---|---:|
+| FiQA BM25 + bge-m3 | 0.1, 10 | 0.1, 10 | 0.422 |
+| FiQA BM25 + e5-large-v2 | 0.5, 10 | **0.4**, 10 | 0.460 (0.456 at 0.5) |
+| SciFact BM25 + bge-m3 | 0.8, 10 | 0.8, 10 | 0.738 |
+| SciFact BM25 + e5-large-v2 | 0.4, 10 | 0.4, 10 | 0.764 |
+
+**Test.** The one changed setting, evaluated once on FiQA test (chunked): 0.438 nDCG@10 against
+0.440 for the whole-document weights. The difference is -0.002 [-0.006, +0.002], p = 0.28.
+
+**Finding.** The whole-document fusion weights transfer to 256-token chunks. Re-tuning
+moves one weight by 0.1 on a flat optimum and changes nothing measurable on test, so the M2
+defaults stay as they are. The 128-token question above (where the FiQA fusion gain vanished)
+remains open. The exact chunk-level sweep is now available for it.
+
 ## Cross-encoder reranking (2026-12-15)
 
 **Setup.** Chunked corpus as above (recursive, 256 tokens, titles prepended), full test splits.
