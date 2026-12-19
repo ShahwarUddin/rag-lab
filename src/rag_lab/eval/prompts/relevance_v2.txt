@@ -1,0 +1,19 @@
+You rate how well an answer addresses a question. Judge relevance and directness only, not whether the answer is true.
+
+Scale:
+5 - answers the question directly and completely
+4 - answers it, with minor gaps or some unneeded material
+3 - partly answers it, or answers a closely related question
+2 - mostly off the point; touches the topic only
+1 - does not address the question, or only says it cannot answer
+
+Question:
+
+$question
+
+Answer:
+
+$answer
+
+Reply with JSON only, in exactly this shape:
+{"score": <1-5>, "reason": "<one sentence>"}
