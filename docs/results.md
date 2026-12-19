@@ -243,3 +243,65 @@ so the qwen3.8-27b answers are not judged yet.
   far beyond 100 per day per model on gpt-oss-120b. Groq reports the limit in its headers
   (`x-ratelimit-limit-requests`, `retry-after`). Since commit 45a321f on `feat/generate`, the
   retry code gives up at once when the server asks for a wait longer than `max_delay`.
+
+## Faithfulness judge prompt v2 (2026-12-19)
+
+Judges using faithfulness prompt `v1` treat a claim that the answer *refutes* as one of the
+answer's own claims and mark it unsupported. As a result, a correct refutation scores as
+unfaithful. To measure this, I hand-labelled 100 SciFact answers from the end-to-end runs
+(answer prompt `v2`, both generators, half of them refutations) as fully faithful or not.
+An answer counts as fully faithful when the passages state or directly imply every statement
+in it, including its verdict on the claim. The labels are in
+`tests/fixtures/faithfulness_labels.jsonl`, each with a one-line reason; 25 are marked
+borderline.
+
+- **dev** (60 answers): used to try six prompt variants.
+- **test** (40 answers): labelled after the prompt was chosen and scored once. No test answer
+  comes from the same generator for the same claim as a dev answer.
+- **What did not work:** rewording the instructions (showing the question, "never list the
+  rejected claim") did not stop the 32B judge from listing rejected claims.
+- **What worked:** changing the reply format. For each statement, `v2` asks whether the answer
+  **asserts or rejects** it, and whether the passages **support it, contradict it or are
+  silent** on it. Support is derived from the two answers.
+
+The table shows, for the local Qwen2.5-32B-Instruct-AWQ judge, the share of answers judged
+fully faithful and the agreement with the hand label:
+
+| set | answers | hand: fully faithful | v1: fully faithful | v1 agreement | v2: fully faithful | v2 agreement |
+|---|---:|---:|---:|---:|---:|---:|
+| dev, refutations | 30 | 0.63 | 0.37 | 0.53 | 0.77 | 0.67 |
+| dev, other | 30 | 0.77 | 0.97 | 0.73 | 0.93 | 0.77 |
+| test, refutations | 20 | 0.75 | 0.40 | 0.55 | 0.75 | 0.70 |
+| test, other | 20 | 0.85 | 1.00 | 0.85 | 0.95 | 0.80 |
+| test, all | 40 | 0.80 | 0.70 | 0.70 | 0.85 | 0.75 |
+
+### Findings
+
+- **v2 removes the refutation bias.** Of the 50 refutations, v1 calls 38% fully faithful; v2
+  calls 76%; my hand labels give 68%. This matters for comparisons, because the share of
+  refutations differs between pipelines: answer prompt `v2` refutes about twice as often as
+  `v1`.
+- **The bias does not depend on the judge model.** I also scored the 40 test answers with
+  gpt-oss-120b on Groq (`reasoning_effort=low`, 80 requests). On refutations it agrees with the
+  hand label on 40% of answers with v1 (9 faithful refutations flagged) and on 70% with v2.
+  Overall agreement is 0.62 with v1 and 0.78 with v2.
+- **The overall gain is small and not significant.** On test, v2 agrees with the hand label on
+  30 of 40 answers and v1 on 28 (exact McNemar p = 0.75). v2 wrongly flags fewer faithful
+  answers (4 vs 8) but misses more unfaithful ones (6 vs 4).
+- **Neither judge catches subtle errors.** Both pass most answers that misread a passage,
+  present a correlation as a cause, or reason from outside knowledge.
+- **The judge cannot rank the two generators.** By hand, the 32B generator is fully faithful on
+  82% of its 50 labelled answers and the 7B generator on 66%. The judges see no real gap:
+  v1 gives both 68%, and v2 gives 86% vs 84%.
+- **Re-judging the 12-pipeline SciFact grid with v2 reverses the generator order.** Mean
+  faithfulness rises by 0.07-0.15 per pipeline. With v1 the four best pipelines all use the
+  32B generator; with v2, three 7B pipelines come first. Given the previous finding, neither
+  order should be reported.
+- **The answer-prompt comparison holds under both judges.** On e5, answer prompt `v2` scores
+  above `v1` with either judge: 0.907 vs 0.888 with judge v1, 0.986 vs 0.968 with judge v2.
+- **FiQA is not validated.** On 30 FiQA answers, v2 is slightly stricter than v1 (25 vs 28
+  fully faithful): it flags unsupported advice such as "consider consulting a lawyer", which
+  v1 ignores. There are no hand labels for FiQA.
+
+Judge prompt `v2` is opt-in (`prompt_version: v2`). `v1` stays the default until this is
+reviewed.
