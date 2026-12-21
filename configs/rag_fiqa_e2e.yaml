@@ -1,0 +1,40 @@
+# End-to-end benchmark on FiQA (financial questions, not claims) with local vLLM: BM25, e5,
+# the tuned BM25 + e5 hybrid, and e5 with the cross-encoder reranker, feeding Qwen2.5-32B-AWQ
+# and Qwen2.5-7B (answer prompt v2), judged by the 32B model. 100 FiQA test questions,
+# 256-token chunks, top 5 chunks per answer. Start both servers as in rag_scifact_e2e.yaml.
+name: rag_fiqa_e2e
+dataset:
+  name: fiqa
+  split: test
+  limit: 100
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+top_k: 5
+workers: 16
+significance: {baseline: bm25 -> qwen2.5-32b}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: hybrid
+    components: [bm25, e5]
+    weights: [0.5, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - {type: rerank, name: e5+rerank, component: e5, reranker: bge-reranker-v2-m3, params: {batch_size: 128}, candidates: 100}
+generators:
+  - name: qwen2.5-32b
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v2}
+  - name: qwen2.5-7b
+    provider: vllm
+    model: qwen2.5-7b
+    base_url: http://127.0.0.1:8002/v1
+    params: {max_tokens: 512, prompt_version: v2}
+judge:
+  provider: vllm
+  model: qwen2.5-32b-awq
+  base_url: http://127.0.0.1:8001/v1

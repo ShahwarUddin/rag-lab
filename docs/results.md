@@ -243,3 +243,157 @@ so the qwen3.8-27b answers are not judged yet.
   far beyond 100 per day per model on gpt-oss-120b. Groq reports the limit in its headers
   (`x-ratelimit-limit-requests`, `retry-after`). Since commit 45a321f on `feat/generate`, the
   retry code gives up at once when the server asks for a wait longer than `max_delay`.
+
+## Experiment runner and answer prompt v2 (2026-12-17)
+
+`rag-lab run --config configs/rag_*.yaml` runs a whole pipeline from one YAML file: dataset and
+chunker, retrievers (the same section as retrieval configs), generators, an optional judge and
+a retriever x generator grid. Runs are written to `runs/<name>-<config hash>/` and reused unless
+`--force`; answers and judgements are cached by request content, so an interrupted run resumes
+and adding a pipeline only pays for the new one. All runs below used local vLLM servers
+(Qwen2.5-32B-Instruct-AWQ, Qwen2.5-7B-Instruct) on 256-token chunks, top 5 chunks per answer.
+
+SciFact claims are asked through a dataset question template ("Is the following scientific
+claim supported or refuted by the passages? ... Claim: ..."). Even so, Qwen2.5-32B with answer
+prompt `v1` abstained on 54% of 50 claims. Reading the answers showed why: `v1` offers only
+"answer from the passages" or "I don't know", and the model chose "I don't know" when the
+passages *refute* the claim, sometimes followed by the refutation itself. Prompt `v2` adds one
+rule: a contradiction of the question or its premise is an answer, to be cited.
+
+`configs/rag_scifact_prompts.yaml`, 50 claims, e5-large-v2, generator and judge Qwen2.5-32B:
+
+| answer prompt | abstained | cited | faithfulness | relevance | relevance (answered) |
+|---|---:|---:|---:|---:|---:|
+| v1 | 54% | 100% | 0.888 | 0.495 | 0.924 |
+| v2 | 28% | 100% | 0.907 | 0.675 | 0.938 |
+
+13 claims moved from abstained to answered and none the other way; 12 of those 13 answers
+say that the passages refute the claim. `v1` stays the default so earlier runs stay
+comparable; configs opt in with `prompt_version: v2`.
+
+### Judge cross-check (2026-12-17)
+
+The first 30 non-abstained `v2` answers above were re-judged by gpt-oss-120b on Groq
+(`reasoning_effort=low`, 60 requests) and compared with the local Qwen2.5-32B judge (judge
+prompts `v1` for both).
+
+| | local Qwen2.5-32B | Groq gpt-oss-120b |
+|---|---:|---:|
+| mean faithfulness | 0.922 | 0.866 |
+| answers scored fully faithful | 26 / 30 | 22 / 30 |
+| mean relevance | 0.933 | 0.992 |
+
+The judges agree on "fully faithful or not" for 24 of 30 answers (80%) and give the same
+relevance on 23 of 30. Per-answer correlation is low (Pearson 0.27 for faithfulness, 0.31 for
+relevance), but scores cluster at 1.0, so that says little. I read the 7 answers where
+faithfulness differed: the local judge was right on 3, Groq on 2 and both were wrong on 3.
+
+The main failure is systematic and affects both judges: **an answer that refutes the claim
+in the question gets penalised for that claim.** The faithfulness prompt sees only passages
+and answer, so when the answer quotes "Basophils counteract SLE" in order to reject it, the
+judge lists the quote as a claim of the answer and marks it unsupported. This lowers
+faithfulness for exactly the refuting answers that prompt `v2` produces. So the `v2` vs `v1`
+faithfulness gap above is, if anything, understated.
+
+I tried three rewordings of the faithfulness prompt (rejected statements listed as their
+negation; the same without a template phrase; the question added to the prompt). Each fixed
+most of the adjudicated answers but turned 1-2 answers that both judges had scored 1.0 into
+0.0 or 0.67. On 30 answers that is a trade, not an improvement, so no new judge prompt was
+committed. Fixing this needs a larger hand-labelled set covering refuting answers.
+
+## End-to-end benchmark on SciFact, local inference (2026-12-17)
+
+`configs/rag_scifact_e2e.yaml`: 100 SciFact test claims, 256-token chunks, three first-stage
+retrievers (BM25, e5-large-v2, the tuned BM25 + e5 hybrid), each with and without the
+bge-reranker-v2-m3 cross-encoder over the top 100, top 5 chunks to Qwen2.5-32B-Instruct-AWQ
+or Qwen2.5-7B-Instruct (answer prompt `v2`), judged by the 32B model (judge prompts `v1`).
+1,200 answers and about 2,400 judge calls, all on local vLLM; about 13 minutes with 16
+concurrent queries. No paid API was used.
+
+| pipeline | nDCG@5 | recall@5 | abstained | faithfulness | relevance | relevance (answered) | latency s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| bm25 -> 32b | 0.716 | 0.795 | 41% | 0.858 | 0.545 | 0.915 | 9.6 |
+| bm25 -> 7b | 0.716 | 0.795 | 37% | 0.811 | 0.578 | 0.893 | 3.8 |
+| e5 -> 32b | 0.750 | 0.795 | 34% | 0.859 | 0.585 | 0.886 | 7.5 |
+| e5 -> 7b | 0.750 | 0.795 | 38% | 0.815 | 0.575 | 0.899 | 3.6 |
+| hybrid -> 32b | 0.767 | 0.818 | 33% | 0.833 | 0.610 | 0.903 | 10.8 |
+| hybrid -> 7b | 0.767 | 0.818 | 34% | 0.829 | 0.598 | 0.883 | 3.7 |
+| bm25+rerank -> 32b | 0.775 | 0.828 | 34% | 0.853 | 0.613 | 0.928 | 13.9 |
+| bm25+rerank -> 7b | 0.775 | 0.828 | 35% | 0.826 | 0.613 | 0.904 | 3.9 |
+| e5+rerank -> 32b | 0.766 | 0.818 | 34% | 0.879 | 0.590 | 0.894 | 13.4 |
+| e5+rerank -> 7b | 0.766 | 0.818 | 34% | 0.809 | 0.637 | 0.902 | 3.9 |
+| hybrid+rerank -> 32b | 0.771 | 0.818 | 35% | 0.841 | 0.590 | 0.908 | 14.3 |
+| hybrid+rerank -> 7b | 0.771 | 0.818 | 34% | 0.804 | 0.630 | 0.902 | 3.8 |
+
+Every non-abstained answer but two cited a passage; no answer cited a passage number outside
+the context.
+
+Paired tests per query (randomization p, 95% bootstrap CI; relevance and answer rate over
+all 100 claims, faithfulness over claims where both answers have one):
+
+| comparison | faithfulness delta (p) | relevance delta (p) | answered delta (p) |
+|---|---:|---:|---:|
+| 32b vs 7b, bm25 | +0.057 (0.28) | -0.032 (0.33) | -0.04 (0.42) |
+| 32b vs 7b, hybrid | +0.013 (0.81) | +0.012 (0.75) | +0.01 (1.00) |
+| 32b vs 7b, bm25+rerank | +0.038 (0.55) | +0.000 (1.00) | +0.01 (1.00) |
+| bm25+rerank vs bm25, 32b | +0.068 (0.03) | +0.068 (0.04) | +0.07 (0.11) |
+| hybrid vs bm25, 32b | +0.017 (0.60) | +0.065 (0.02) | +0.08 (0.04) |
+| bm25+rerank vs bm25, 7b | +0.034 (0.43) | +0.035 (0.23) | +0.02 (0.72) |
+| hybrid vs bm25, 7b | +0.011 (0.82) | +0.020 (0.50) | +0.03 (0.45) |
+
+### Findings
+
+- **The 7B generator is as good as the 32B on this task.** No difference between them is
+  significant on any metric or retriever; the 32B leads on mean faithfulness in all six rows
+  (by 0.004-0.070) but each gap is within noise at 100 claims. The 32B is also the judge, so
+  any self-preference would favour it.
+- **Retrieval quality carries through, weakly.** The retrievers that rank better (nDCG@5
+  0.77 vs 0.72 for BM25) give the 32B generator more relevant answers and fewer abstentions
+  (p 0.02-0.04). These are 21 uncorrected tests, so treat single p-values near 0.03 as
+  suggestive. Among the five stronger retrievers, no answer metric separates them.
+- **A third of the claims still end in "I don't know"** with every retriever, while recall@5
+  is about 0.8. Part of that is honest (the retrieved passages mention the topic but do not
+  settle the claim). The abstention rate is the biggest lever left on answer relevance.
+- **Latency here is not a model property.** Both generators and the judge shared one GPU
+  with 16 concurrent queries, and the 32B served judge calls at the same time, so the 32B
+  latencies (8-14 s) include queueing. Measure latency in a separate, unloaded run.
+- **Faithfulness is a lower bound for refuting answers**, as the judge cross-check showed;
+  pipelines that refute more claims are penalised slightly.
+
+## End-to-end benchmark on FiQA, local inference (2026-12-17)
+
+`configs/rag_fiqa_e2e.yaml`: 100 FiQA test questions (asked verbatim), 256-token chunks,
+BM25, e5-large-v2, the tuned hybrid and e5 + reranker, top 5 chunks to Qwen2.5-32B-AWQ or
+Qwen2.5-7B (answer prompt `v2`), judged by the 32B model. About 14 minutes on local vLLM.
+
+| pipeline | nDCG@5 | abstained | faithfulness | relevance | relevance (answered) | latency s |
+|---|---:|---:|---:|---:|---:|---:|
+| bm25 -> 32b | 0.208 | 43% | 0.966 | 0.415 | 0.719 | 7.4 |
+| bm25 -> 7b | 0.208 | 20% | 0.949 | 0.495 | 0.619 | 2.9 |
+| e5 -> 32b | 0.418 | 35% | 0.997 | 0.505 | 0.769 | 6.0 |
+| e5 -> 7b | 0.418 | 8% | 0.969 | 0.603 | 0.649 | 3.0 |
+| hybrid -> 32b | 0.415 | 34% | 0.997 | 0.510 | 0.773 | 6.3 |
+| hybrid -> 7b | 0.415 | 8% | 0.971 | 0.640 | 0.696 | 2.9 |
+| e5+rerank -> 32b | 0.421 | 31% | 1.000 | 0.535 | 0.768 | 8.0 |
+| e5+rerank -> 7b | 0.421 | 7% | 0.952 | 0.627 | 0.675 | 3.1 |
+
+The paired tests against `bm25 -> 32b` are in `runs/rag_fiqa_e2e-9bcaaf69b664/results.md`.
+Highlights: every dense or hybrid pipeline beats it on relevance (32B +0.09 to +0.12, p
+0.007-0.06; 7B +0.19 to +0.23, p < 0.001); no faithfulness difference is significant.
+
+### Findings
+
+- **The generators trade answer rate for answer quality.** On FiQA the 7B model answers
+  92-93% of questions with a dense retriever, while the 32B answers 65-69%. The 7B wins on mean
+  relevance (abstentions count as 0), but its non-abstained answers are rated lower (0.65-0.70
+  vs 0.77) and slightly less faithful. Which one is "better" depends on the cost of a wrong
+  answer versus a refusal; reports should keep showing both columns. On SciFact the two
+  abstained equally, so this is a property of open questions, not of the model alone.
+- **Retrieval matters more here than on SciFact.** BM25 is far behind on FiQA (nDCG@5 0.21
+  vs 0.42), and that gap carries through to the answers: the 32B abstains more and is rated
+  less relevant with BM25 contexts. Among e5, the hybrid and e5 + reranker, answer metrics do
+  not separate, just as their retrieval scores do not.
+- **Faithfulness is near the ceiling (0.95-1.00).** FiQA answers paraphrase forum posts, and
+  the judge seldom finds an unsupported claim. It is the least informative metric here.
+- The 32B is also the judge, so its lead on relevance (answered) could include
+  self-preference; the Groq cross-check above found the two judges close on relevance.
