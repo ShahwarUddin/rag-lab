@@ -179,3 +179,50 @@ def compare_runs(
             )
         )
     return out
+
+
+def compare_scores(
+    scores: Mapping[str, Mapping[str, float | None]],
+    baseline: str,
+    metric: str,
+    resamples: int = 10_000,
+    seed: int = 0,
+) -> list[PairedComparison]:
+    """Compare per-query scores of every system with ``baseline``, in input order.
+
+    ``scores`` maps a system name to ``query id -> score``; ``None`` (or a missing
+    query) means "not scored", and each comparison uses only the queries scored for
+    both systems. Systems sharing no scored query with the baseline are left out.
+    """
+    if baseline not in scores:
+        raise KeyError(f"baseline {baseline!r} not among {sorted(scores)}")
+    base = scores[baseline]
+    out: list[PairedComparison] = []
+    for name, system in scores.items():
+        if name == baseline:
+            continue
+        pairs = [
+            (s, b) for q, b in base.items() if b is not None and (s := system.get(q)) is not None
+        ]
+        if not pairs:
+            continue
+        sys_scores = [s for s, _ in pairs]
+        base_scores = [b for _, b in pairs]
+        low, high = paired_bootstrap_ci(sys_scores, base_scores, resamples=resamples, seed=seed)
+        out.append(
+            PairedComparison(
+                system=name,
+                baseline=baseline,
+                metric=metric,
+                queries=len(pairs),
+                system_mean=float(np.mean(sys_scores)),
+                baseline_mean=float(np.mean(base_scores)),
+                delta=float(np.mean(sys_scores) - np.mean(base_scores)),
+                ci_low=low,
+                ci_high=high,
+                p_value=paired_randomization_test(
+                    sys_scores, base_scores, resamples=resamples, seed=seed
+                ),
+            )
+        )
+    return out
