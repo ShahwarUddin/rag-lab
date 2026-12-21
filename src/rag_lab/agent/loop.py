@@ -252,13 +252,18 @@ class Agent:
     def _passages(self, chunks: Sequence[Chunk]) -> str:
         return format_context(chunks, self.config.max_context_chars) or "(no passages)"
 
-    def run(self, question: str) -> AgentResult:
-        """Answer ``question`` and return the answer, citation checks and trace."""
+    def run(self, question: str, query: str | None = None) -> AgentResult:
+        """Answer ``question`` and return the answer, citation checks and trace.
+
+        ``query`` is the first search instead of the question, for datasets whose
+        question wraps the raw query in a template (a SciFact claim asked as
+        "supported or refuted?"), so the agent searches what the plain pipeline searches.
+        """
         cfg = self.config
         trace = AgentTrace(question=question)
-        pending = [" ".join(question.split())]
+        pending = [" ".join((query or question).split())]
         if cfg.decompose:
-            pending += self._decompose(question, trace)
+            pending += self._decompose(question, trace, pending[0])
 
         pool = EvidencePool(cfg.rrf_k)
         searched: list[str] = []
@@ -301,7 +306,7 @@ class Agent:
         checks = self._verify(answer, contexts, trace) if cfg.verify else []
         return AgentResult(answer=answer, trace=trace, citation_checks=checks)
 
-    def _decompose(self, question: str, trace: AgentTrace) -> list[str]:
+    def _decompose(self, question: str, trace: AgentTrace, first: str) -> list[str]:
         prompt = _render(
             self._prompts["decompose"], question=question, max_queries=str(self.config.max_queries)
         )
@@ -312,8 +317,8 @@ class Agent:
         except ValueError as exc:
             step.error = str(exc)
             return []
-        own = normalize_query(question)
-        queries = [q for q in queries if normalize_query(q) != own]
+        own = {normalize_query(question), normalize_query(first)}
+        queries = [q for q in queries if normalize_query(q) not in own]
         step.data["queries"] = queries
         return queries
 

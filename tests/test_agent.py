@@ -300,6 +300,17 @@ def test_abstention_is_not_verified() -> None:
     assert [s.kind for s in result.trace.steps][-1] == "answer"
 
 
+def test_first_search_can_differ_from_the_question() -> None:
+    chat = ScriptedChat({"queries": ["capital of Italy", "Tiber river"]}, {"sufficient": True})
+    config = AgentConfig(verify=False)
+    agent = Agent(_index(), FixedGenerator("Rome [1]."), chat, config)
+    result = agent.run("Is this claim supported? Claim: capital of Italy", query="capital of Italy")
+    queries = [s.data["query"] for s in result.trace.steps if s.kind == "retrieve"]
+    assert queries == ["capital of Italy", "Tiber river"]  # the repeat of the query is dropped
+    assert "Claim: capital of Italy" in chat.prompts[0]
+    assert result.answer.question.startswith("Is this claim")
+
+
 # --- chat model -------------------------------------------------------------
 
 
