@@ -17,7 +17,8 @@ retrievers:
   - {type: bm25, name: bm25}
   - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
   - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
-  # fusion settings tuned on whole documents (dev split), reused unchanged
+  # fusion settings tuned on whole documents (dev split); re-tuning on the chunked dev
+  # split (retrieval_fiqa_dev_chunked.yaml) kept 0.1 for bge-m3 and moved e5 to 0.4
   - type: hybrid
     name: bm25+bge-m3-tuned
     components: [bm25, bge-m3]
@@ -28,5 +29,11 @@ retrievers:
     name: bm25+e5-large-v2-tuned
     components: [bm25, e5-large-v2]
     weights: [0.5, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: hybrid
+    name: bm25+e5-large-v2-chunk-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.4, 1.0]
     rrf_k: 10
     candidates: 200

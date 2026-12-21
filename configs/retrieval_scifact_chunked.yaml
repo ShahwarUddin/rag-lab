@@ -17,7 +17,8 @@ retrievers:
   - {type: bm25, name: bm25}
   - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
   - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
-  # fusion settings tuned on whole documents (train split), reused unchanged
+  # fusion settings tuned on whole documents (train split); re-tuning on the chunked train
+  # split (retrieval_scifact_train_chunked.yaml) picks the same weights
   - type: hybrid
     name: bm25+bge-m3-tuned
     components: [bm25, bge-m3]

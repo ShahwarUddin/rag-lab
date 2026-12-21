@@ -1,0 +1,35 @@
+# SciFact train split, chunked and reranked as in retrieval_scifact_rerank.yaml: rankings for
+# tuning the fusion of the reranker's order with the first-stage order (never tune on
+# test). The first stage's weight is swept with the reranked list's weight at 1:
+#   rag-lab eval fusion runs/<this run> -c e5-large-v2 -c e5-large-v2+rerank --rrf-k 10 --rrf-k 60
+name: retrieval_scifact_train_rerank
+dataset:
+  name: scifact
+  split: train
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: rerank
+    name: e5-large-v2+rerank
+    component: e5-large-v2
+    reranker: bge-reranker-v2-m3
+    params: {batch_size: 128}
+    candidates: 100
+  - type: rerank
+    name: bm25+e5-large-v2-tuned+rerank
+    component: bm25+e5-large-v2-tuned
+    reranker: bge-reranker-v2-m3
+    params: {batch_size: 128}
+    candidates: 100

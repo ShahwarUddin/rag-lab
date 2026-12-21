@@ -172,6 +172,8 @@ def eval_fusion(
         raise typer.BadParameter(str(exc.args[0]), param_hint="--component") from exc
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--metric") from exc
+    if (run_dir / "chunk_rankings.json").is_file():
+        typer.echo("Fusing chunk rankings, as the hybrid retriever does on a chunked corpus.\n")
     typer.echo(f"| weights ({', '.join(components)}) | rrf_k | {metric} |")
     typer.echo("|---|---:|---:|")
     for s in settings:
