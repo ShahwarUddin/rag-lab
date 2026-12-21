@@ -50,11 +50,15 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 - [x] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on 100 SciFact claims, plus a 4 x 2 grid on 100 FiQA questions, all on local vLLM; tables and findings in `docs/results.md` (on `feat/experiment-runner`)
   - [ ] README summary table once the judge prompt question above is settled (leave generator faithfulness out until a judge separates the generators)
   - [ ] latency in an unloaded run (the benchmark shared the GPU between generators and judge)
-  - [ ] lower the abstention rate: about a third of SciFact claims end in "I don't know" with every retriever (recall@5 about 0.8); the improved detector confirms these are real abstentions, not detection errors
+  - [ ] lower the abstention rate: about a third of SciFact claims end in "I don't know" with every retriever (recall@5 about 0.8); the improved detector confirms these are real abstentions, not detection errors; the agent's extra searches do not lower it either (56% vs 57%), so the lever is the answer prompt or the generator, not retrieval
 
 ## M3: agentic mode and demo (week of Dec 26)
-- [ ] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step
+- [x] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step (versioned prompts, RRF evidence pool, `AgentTrace` as JSONL; `docs/agent.md`), on branch `feat/agent` (awaiting review); tick when merged
+  - [ ] act on failed citation checks (re-answer without unsupported passages, or drop the citation); today the checks are only reported
+  - [ ] agent mode in the experiment runner (`rag-lab run`) once `feat/experiment-runner` is merged, so the comparison gets cached answers and LLM-judge scores
 - [ ] Agentic vs plain pipeline on the same benchmark; cost and latency columns; analysis in `docs/results.md`
+  - [x] first run, BM25 top-5 and local Qwen2.5-32B on 100 SciFact + 100 FiQA questions: no significant gain in evidence hit rate (+0.04 / +0.03) or abstention, at 2.3x the tokens and 4x the latency; most SciFact abstentions happen with a relevant abstract already in context (`docs/agent.md`, on `feat/agent`)
+  - [ ] repeat with the tuned hybrid / fused reranked retrievers and the chosen judge prompt
 - [ ] Streamlit app (`apps/demo.py`): pick dataset/config, ask a question, see retrieved chunks, answer with citations, and the agent trace
 - [ ] README: architecture diagram (Mermaid), results table, quickstart, limitations
 - [ ] Tag `v0.1.0`

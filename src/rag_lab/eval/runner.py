@@ -6,7 +6,10 @@ Output goes to ``<output_dir>/<timestamp>-<name>/``:
 - ``results.md``: the same metrics as a markdown table, plus paired significance
   tests against a baseline when the config has a ``significance`` section;
 - ``rankings.json``: per retriever, query id -> ranked document ids, so fusion
-  weights or significance tests can be computed later without re-running models.
+  weights or significance tests can be computed later without re-running models;
+- ``chunk_rankings.json`` (chunked corpora only): per retriever, query id -> ranked
+  chunk ids, because a hybrid fuses chunks, not documents, and offline fusion
+  tuning must do the same to reproduce it.
 """
 
 from __future__ import annotations
@@ -23,6 +26,7 @@ from rag_lab.datasets import RetrievalDataset, load_dataset
 from rag_lab.embedding import get_embedder
 from rag_lab.eval.config import (
     BM25Config,
+    ChunkerConfig,
     DenseConfig,
     HybridConfig,
     RerankConfig,
@@ -44,6 +48,7 @@ class RetrieverResult:
     build_seconds: float
     search_seconds: float
     rankings: dict[str, list[str]] = field(repr=False)
+    chunk_rankings: dict[str, list[str]] | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -128,6 +133,11 @@ def _metric_columns(ks: list[int]) -> list[str]:
 
 
 def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[Chunk]:
+    """Chunk the corpus as ``config.chunker`` says; see :func:`chunk_corpus`."""
+    return chunk_corpus(config.chunker, dataset)
+
+
+def chunk_corpus(chunker_config: ChunkerConfig | None, dataset: RetrievalDataset) -> list[Chunk]:
     """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker.
 
     Chunkers only see ``Document.text``. With ``prepend_title`` (the default) each
@@ -135,10 +145,10 @@ def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[
     see the same words; the chunk's ``start_char``/``end_char`` still refer to the
     document text.
     """
-    if config.chunker is not None:
-        chunker = get_chunker(config.chunker.name, **config.chunker.params)
+    if chunker_config is not None:
+        chunker = get_chunker(chunker_config.name, **chunker_config.params)
         chunks = chunk_documents(chunker, dataset.corpus)
-        if not config.chunker.prepend_title:
+        if not chunker_config.prepend_title:
             return chunks
         titles = {d.id: d.title for d in dataset.corpus if d.title}
         return [
@@ -153,12 +163,13 @@ def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[
     ]
 
 
-def _build(
+def build_retriever(
     spec: BM25Config | DenseConfig | HybridConfig | RerankConfig,
     chunks: list[Chunk],
     built: dict[str, Retriever],
     cache_dir: Path | None,
 ) -> Retriever:
+    """Build the retriever ``spec`` over ``chunks``; ``built`` holds earlier ones by name."""
     if isinstance(spec, BM25Config):
         return BM25Index(chunks, k1=spec.k1, b=spec.b)
     if isinstance(spec, DenseConfig):
@@ -189,19 +200,25 @@ def run_retrieval_eval(config: RetrievalEvalConfig) -> RetrievalReport:
     results: list[RetrieverResult] = []
     for spec in config.retrievers:
         start = time.perf_counter()
-        retriever = _build(spec, chunks, built, config.cache_dir)
+        retriever = build_retriever(spec, chunks, built, config.cache_dir)
         if isinstance(retriever, DenseRetriever):
             retriever.prepare(query_texts)
         build_seconds = time.perf_counter() - start
         built[spec.name] = retriever
 
         start = time.perf_counter()
-        rankings = {
-            q.id: ranked_doc_ids(retriever.search(q.text, config.depth)) for q in dataset.queries
-        }
+        hits = {q.id: retriever.search(q.text, config.depth) for q in dataset.queries}
         search_seconds = time.perf_counter() - start
+        rankings = {qid: ranked_doc_ids(h) for qid, h in hits.items()}
+        chunk_rankings = None
+        if config.chunker is not None:
+            chunk_rankings = {qid: [r.chunk.id for r in h] for qid, h in hits.items()}
         metrics = evaluate_retrieval(rankings, qrels, ks=config.ks)
-        results.append(RetrieverResult(spec.name, metrics, build_seconds, search_seconds, rankings))
+        results.append(
+            RetrieverResult(
+                spec.name, metrics, build_seconds, search_seconds, rankings, chunk_rankings
+            )
+        )
 
     comparisons: list[PairedComparison] = []
     if config.significance is not None:
@@ -230,23 +247,32 @@ class SavedRun:
     config: RetrievalEvalConfig
     rankings: dict[str, dict[str, list[str]]]
     dataset: RetrievalDataset
+    chunk_rankings: dict[str, dict[str, list[str]]] = field(default_factory=dict)
 
 
 def load_run(run_dir: Path) -> SavedRun:
-    """Read ``results.json`` and ``rankings.json`` and reload the dataset named in the config."""
+    """Read ``results.json`` and the rankings, and reload the dataset named in the config.
+
+    ``chunk_rankings`` stays empty for whole-document runs and for chunked runs
+    written before chunk rankings were saved.
+    """
     config = RetrievalEvalConfig.model_validate(
         json.loads((run_dir / "results.json").read_text(encoding="utf-8"))["config"]
     )
     rankings: dict[str, dict[str, list[str]]] = json.loads(
         (run_dir / "rankings.json").read_text(encoding="utf-8")
     )
+    chunk_path = run_dir / "chunk_rankings.json"
+    chunk_rankings: dict[str, dict[str, list[str]]] = (
+        json.loads(chunk_path.read_text(encoding="utf-8")) if chunk_path.is_file() else {}
+    )
     ds = config.dataset
     dataset = load_dataset(ds.name, split=ds.split, limit=ds.limit, corpus_limit=ds.corpus_limit)
-    return SavedRun(config, rankings, dataset)
+    return SavedRun(config, rankings, dataset, chunk_rankings)
 
 
 def write_report(report: RetrievalReport, now: datetime | None = None) -> Path:
-    """Write ``results.json``, ``results.md`` and ``rankings.json``; return the run directory."""
+    """Write ``results.json``, ``results.md`` and the rankings; return the run directory."""
     stamp = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
     directory = report.config.output_dir / f"{stamp}-{report.config.name}"
     directory.mkdir(parents=True, exist_ok=False)
@@ -256,4 +282,11 @@ def write_report(report: RetrievalReport, now: datetime | None = None) -> Path:
     (directory / "results.md").write_text(report.to_markdown(), encoding="utf-8")
     rankings = {r.name: r.rankings for r in report.results}
     (directory / "rankings.json").write_text(json.dumps(rankings) + "\n", encoding="utf-8")
+    chunk_rankings = {
+        r.name: r.chunk_rankings for r in report.results if r.chunk_rankings is not None
+    }
+    if chunk_rankings:
+        (directory / "chunk_rankings.json").write_text(
+            json.dumps(chunk_rankings) + "\n", encoding="utf-8"
+        )
     return directory

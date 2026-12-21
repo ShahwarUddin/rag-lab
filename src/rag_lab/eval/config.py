@@ -95,6 +95,29 @@ RetrieverConfig = Annotated[
 ]
 
 
+def check_retriever_references(
+    retrievers: list[BM25Config | DenseConfig | HybridConfig | RerankConfig],
+) -> set[str]:
+    """Check names are unique and refer only to earlier retrievers; return the names."""
+    seen: set[str] = set()
+    for retriever in retrievers:
+        if retriever.name in seen:
+            raise ValueError(f"duplicate retriever name {retriever.name!r}")
+        refs: list[str] = []
+        if isinstance(retriever, HybridConfig):
+            refs = retriever.components
+        elif isinstance(retriever, RerankConfig):
+            refs = [retriever.component]
+        unknown = [c for c in refs if c not in seen]
+        if unknown:
+            raise ValueError(
+                f"{retriever.type} {retriever.name!r} refers to {unknown}, "
+                "which must be defined earlier in the list"
+            )
+        seen.add(retriever.name)
+    return seen
+
+
 class RetrievalEvalConfig(_Strict):
     """A retrieval benchmark: one dataset, several retrievers, the same metrics for all."""
 
@@ -118,22 +141,7 @@ class RetrievalEvalConfig(_Strict):
     def _check_references(self) -> RetrievalEvalConfig:
         if any(k < 1 for k in self.ks):
             raise ValueError("every k must be >= 1")
-        seen: set[str] = set()
-        for retriever in self.retrievers:
-            if retriever.name in seen:
-                raise ValueError(f"duplicate retriever name {retriever.name!r}")
-            refs: list[str] = []
-            if isinstance(retriever, HybridConfig):
-                refs = retriever.components
-            elif isinstance(retriever, RerankConfig):
-                refs = [retriever.component]
-            unknown = [c for c in refs if c not in seen]
-            if unknown:
-                raise ValueError(
-                    f"{retriever.type} {retriever.name!r} refers to {unknown}, "
-                    "which must be defined earlier in the list"
-                )
-            seen.add(retriever.name)
+        seen = check_retriever_references(self.retrievers)
         if self.significance is not None:
             if self.significance.baseline not in seen:
                 raise ValueError(

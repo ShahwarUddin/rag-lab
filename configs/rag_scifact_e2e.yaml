@@ -1,0 +1,46 @@
+# End-to-end benchmark on local vLLM: three first-stage retrievers (BM25, e5-large-v2, the
+# tuned BM25 + e5 hybrid), each with and without the bge-reranker-v2-m3 cross-encoder, feeding
+# Qwen2.5-32B-Instruct-AWQ and Qwen2.5-7B-Instruct (answer prompt v2), judged by the 32B model.
+# 100 SciFact test claims, 256-token chunks, top 5 chunks per answer. Start both servers first:
+#   vllm serve Qwen/Qwen2.5-32B-Instruct-AWQ --port 8001 --host 127.0.0.1 \
+#     --gpu-memory-utilization 0.45 --max-model-len 8192 --served-model-name qwen2.5-32b-awq
+#   vllm serve Qwen/Qwen2.5-7B-Instruct --port 8002 --host 127.0.0.1 \
+#     --gpu-memory-utilization 0.25 --max-model-len 8192 --served-model-name qwen2.5-7b
+name: rag_scifact_e2e
+dataset:
+  name: scifact
+  split: test
+  limit: 100
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+top_k: 5
+workers: 16
+significance: {baseline: bm25 -> qwen2.5-32b}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: hybrid
+    components: [bm25, e5]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - {type: rerank, name: bm25+rerank, component: bm25, reranker: bge-reranker-v2-m3, params: {batch_size: 128}, candidates: 100}
+  - {type: rerank, name: e5+rerank, component: e5, reranker: bge-reranker-v2-m3, params: {batch_size: 128}, candidates: 100}
+  - {type: rerank, name: hybrid+rerank, component: hybrid, reranker: bge-reranker-v2-m3, params: {batch_size: 128}, candidates: 100}
+generators:
+  - name: qwen2.5-32b
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v2}
+  - name: qwen2.5-7b
+    provider: vllm
+    model: qwen2.5-7b
+    base_url: http://127.0.0.1:8002/v1
+    params: {max_tokens: 512, prompt_version: v2}
+judge:
+  provider: vllm
+  model: qwen2.5-32b-awq
+  base_url: http://127.0.0.1:8001/v1

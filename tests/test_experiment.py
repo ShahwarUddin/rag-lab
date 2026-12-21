@@ -1,0 +1,362 @@
+import json
+import threading
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+from typer.testing import CliRunner
+
+from rag_lab.env import MissingAPIKeyError
+from rag_lab.eval.answers import Judgement
+from rag_lab.experiment import ExperimentConfig, GeneratorConfig, JudgeConfig, run_experiment
+from rag_lab.experiment.cache import JsonCache, cache_key
+from rag_lab.experiment.runner import (
+    run_directory,
+    summarize_answers,
+    summarize_judgements,
+    write_report,
+)
+from rag_lab.generate import Answer
+from rag_lab.models import Chunk
+
+ABSTAIN = "I don't know based on the provided context."
+
+
+def _config(tmp_path: Path, **overrides: Any) -> ExperimentConfig:
+    data: dict[str, Any] = {
+        "name": "exp",
+        "dataset": {"name": "synthetic"},
+        "retrievers": [
+            {"type": "bm25", "name": "bm25"},
+            {"type": "dense", "name": "hashing", "embedder": "hashing", "params": {"dim": 64}},
+        ],
+        "generators": [{"name": "fake", "model": "m"}],
+        "top_k": 2,
+        "cache_dir": str(tmp_path / "cache"),
+        "output_dir": str(tmp_path / "runs"),
+    }
+    data.update(overrides)
+    return ExperimentConfig.model_validate(data)
+
+
+class FakeGenerator:
+    """Cites passage 1, except that it abstains on questions about plants."""
+
+    def __init__(self, label: str = "fake") -> None:
+        self.label = label
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    @property
+    def name(self) -> str:
+        return self.label
+
+    def generate(self, question: str, contexts: Sequence[Chunk]) -> Answer:
+        with self._lock:
+            self.calls += 1
+        abstain = "plants" in question
+        return Answer(
+            question=question,
+            text=ABSTAIN if abstain else f"Answer about {contexts[0].doc_id} [1] [9].",
+            context_ids=[c.id for c in contexts],
+            cited_ids=[] if abstain else [contexts[0].id],
+            invalid_citations=[] if abstain else [9],
+            abstained=abstain,
+            provider="fake",
+            model="m",
+            prompt_version="v1",
+            prompt_tokens=10,
+            completion_tokens=5,
+            latency_s=0.5,
+        )
+
+
+class FakeJudge:
+    def __init__(self) -> None:
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    @property
+    def name(self) -> str:
+        return "fake-judge"
+
+    def judge(self, answer: Answer, contexts: Sequence[Chunk]) -> Judgement:
+        with self._lock:
+            self.calls += 1
+        return Judgement(
+            question=answer.question,
+            faithfulness=None if answer.abstained else 1.0,
+            relevance=0.0 if answer.abstained else 1.0,
+            judge=self.name,
+            prompt_version="v1",
+            prompt_tokens=20,
+            completion_tokens=3,
+        )
+
+
+# --- config -------------------------------------------------------------------
+
+
+def test_default_pipelines_are_the_full_grid(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, generators=[{"name": "a", "model": "m"}, {"name": "b", "model": "m"}])
+    assert [p.name for p in cfg.resolved_pipelines] == [
+        "bm25 -> a",
+        "bm25 -> b",
+        "hashing -> a",
+        "hashing -> b",
+    ]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"pipelines": [{"retriever": "nope", "generator": "fake"}]},
+        {"pipelines": [{"retriever": "bm25", "generator": "nope"}]},
+        {"pipelines": [{"retriever": "bm25", "generator": "fake"}] * 2},
+        {"generators": [{"name": "g", "model": "m"}, {"name": "g", "model": "x"}]},
+        {"question_template": "no placeholder"},
+        {"top_k": 0},
+        {"retrievers": [{"type": "hybrid", "name": "h", "components": ["bm25"]}]},
+    ],
+)
+def test_invalid_configs(tmp_path: Path, overrides: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _config(tmp_path, **overrides)
+
+
+def test_question_template_and_dataset_defaults(tmp_path: Path) -> None:
+    assert _config(tmp_path).question("  Why? ") == "Why?"
+    custom = _config(tmp_path, question_template="Q: {query}")
+    assert custom.question("Why?") == "Q: Why?"
+    scifact = _config(tmp_path, dataset={"name": "scifact"})
+    assert "Claim: Aspirin cures colds." in scifact.question("Aspirin cures colds.")
+
+
+def test_config_hash_ignores_paths_and_workers(tmp_path: Path) -> None:
+    base = _config(tmp_path)
+    moved = _config(tmp_path / "x", workers=4)
+    assert base.config_hash() == moved.config_hash()
+    assert base.config_hash() != _config(tmp_path, top_k=3).config_hash()
+    assert base.config_hash() != _config(tmp_path, question_template="Q: {query}").config_hash()
+
+
+# --- cache --------------------------------------------------------------------
+
+
+def test_json_cache_roundtrip_and_disabled(tmp_path: Path) -> None:
+    key = cache_key({"b": 1, "a": [1, 2]})
+    assert key == cache_key({"a": [1, 2], "b": 1})  # key order does not matter
+    cache = JsonCache(tmp_path)
+    assert cache.get("answers", key) is None
+    cache.put("answers", key, {"text": "hi"})
+    assert cache.get("answers", key) == {"text": "hi"}
+    assert not list(tmp_path.rglob("*.tmp"))
+    off = JsonCache(None)
+    off.put("answers", key, {"text": "hi"})
+    assert off.get("answers", key) is None
+
+
+# --- summaries ----------------------------------------------------------------
+
+
+def _answer(abstained: bool, cited: bool = True, latency: float = 1.0) -> Answer:
+    return Answer(
+        question="q",
+        text=ABSTAIN if abstained else "x [1]",
+        context_ids=["c1"],
+        cited_ids=["c1"] if cited and not abstained else [],
+        abstained=abstained,
+        provider="p",
+        model="m",
+        prompt_version="v1",
+        latency_s=latency,
+        finish_reason="length" if not cited else "stop",
+    )
+
+
+def test_summarize_answers_hand_computed() -> None:
+    answers = [_answer(False), _answer(False, cited=False, latency=3.0), _answer(True)]
+    s = summarize_answers(answers)
+    assert s["abstention_rate"] == pytest.approx(1 / 3)
+    assert s["cited_rate"] == pytest.approx(1 / 2)  # over the two non-abstained answers
+    assert s["mean_latency_s"] == pytest.approx(5 / 3)
+    assert s["truncated"] == 1
+    assert summarize_answers([])["abstention_rate"] is None
+
+
+def test_summarize_judgements_separates_answered_relevance() -> None:
+    answers = [_answer(False), _answer(True)]
+    judgements = [
+        Judgement(question="q", faithfulness=0.5, relevance=1.0, judge="j", prompt_version="v1"),
+        Judgement(question="q", relevance=0.0, judge="j", prompt_version="v1", errors=["x"]),
+    ]
+    s = summarize_judgements(answers, judgements)
+    assert s["faithfulness"] == 0.5
+    assert s["faithfulness_n"] == 1
+    assert s["relevance"] == 0.5
+    assert s["relevance_answered"] == 1.0
+    assert s["judge_errors"] == 1
+
+
+# --- runner -------------------------------------------------------------------
+
+
+def test_run_experiment_end_to_end_and_cached(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, judge={"model": "j"}, workers=2)
+    gen, judge = FakeGenerator(), FakeJudge()
+    report = run_experiment(cfg, lambda spec: gen, lambda spec: judge, log=lambda msg: None)
+
+    assert [s.name for s in report.summaries] == ["bm25 -> fake", "hashing -> fake"]
+    assert gen.calls == 10  # 5 queries x 2 pipelines
+    assert judge.calls == 10
+    bm25 = report.summaries[0]
+    assert bm25.answers["abstention_rate"] == pytest.approx(1 / 5)  # the plants question
+    assert bm25.answers["invalid_citations"] == 4
+    assert bm25.judge is not None
+    assert bm25.judge["relevance"] == pytest.approx(4 / 5)
+    assert bm25.judge["relevance_answered"] == 1.0
+    assert 0.0 < bm25.retrieval["ndcg@2"] <= 1.0
+    assert "recall@2" in bm25.retrieval
+
+    directory = write_report(report)
+    assert directory == run_directory(cfg)
+    assert directory.name == f"exp-{cfg.config_hash()}"
+    lines = (directory / "answers.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 10
+    first = json.loads(lines[0])
+    assert first["pipeline"] == "bm25 -> fake"
+    assert len(first["retrieved_doc_ids"]) <= 2
+    summary = json.loads((directory / "results.json").read_text(encoding="utf-8"))
+    assert summary["config_hash"] == cfg.config_hash()
+    md = (directory / "results.md").read_text(encoding="utf-8")
+    assert "| bm25 -> fake |" in md
+    assert "relevance (answered)" in md
+
+    # a second run is served from the answer and judgement caches
+    gen2, judge2 = FakeGenerator(), FakeJudge()
+    again = run_experiment(cfg, lambda spec: gen2, lambda spec: judge2, log=lambda msg: None)
+    assert gen2.calls == 0
+    assert judge2.calls == 0
+    assert again.summaries[0].answers == bm25.answers
+
+
+def test_missing_key_skips_generator_and_judge(tmp_path: Path) -> None:
+    cfg = _config(
+        tmp_path,
+        generators=[{"name": "ok", "model": "m"}, {"name": "nokey", "model": "m"}],
+        pipelines=[
+            {"retriever": "bm25", "generator": "ok"},
+            {"retriever": "bm25", "generator": "nokey"},
+        ],
+        judge={"model": "j"},
+        cache_dir=None,
+    )
+
+    def gen_factory(spec: GeneratorConfig) -> FakeGenerator:
+        if spec.name == "nokey":
+            raise MissingAPIKeyError("KEY is not set")
+        return FakeGenerator()
+
+    def judge_factory(spec: JudgeConfig) -> FakeJudge:
+        raise MissingAPIKeyError("JUDGE_KEY is not set")
+
+    report = run_experiment(cfg, gen_factory, judge_factory, log=lambda msg: None)
+    assert [s.name for s in report.summaries] == ["bm25 -> ok"]
+    assert report.summaries[0].judge is None
+    assert set(report.skipped) == {"nokey", "judge"}
+    md = report.to_markdown()
+    assert "faithfulness" not in md
+    assert "Skipped `nokey`" in md
+
+
+def test_cli_run_reuses_results_of_the_same_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import rag_lab.experiment.runner as runner_module
+
+    calls: list[int] = []
+    original = runner_module.run_experiment
+
+    def counting(cfg: ExperimentConfig, *args: Any, **kwargs: Any) -> Any:
+        calls.append(1)
+        return original(cfg, lambda spec: FakeGenerator(), log=lambda msg: None)
+
+    monkeypatch.setattr("rag_lab.experiment.run_experiment", counting)
+    config = tmp_path / "exp.yaml"
+    data = _config(tmp_path).model_dump(mode="json")
+    config.write_text(json.dumps(data), encoding="utf-8")  # JSON is valid YAML
+
+    from rag_lab.cli import app
+
+    first = CliRunner().invoke(app, ["run", "--config", str(config), "--limit", "2"])
+    assert first.exit_code == 0, first.output
+    assert "written to" in first.output
+    second = CliRunner().invoke(app, ["run", "--config", str(config), "--limit", "2"])
+    assert second.exit_code == 0, second.output
+    assert "cached run" in second.output
+    forced = CliRunner().invoke(app, ["run", "--config", str(config), "--limit", "2", "--force"])
+    assert forced.exit_code == 0, forced.output
+    assert len(calls) == 2
+
+
+# --- significance ---------------------------------------------------------------
+
+
+def test_significance_config_validation(tmp_path: Path) -> None:
+    ok = _config(tmp_path, judge={"model": "j"}, significance={"baseline": "bm25 -> fake"})
+    assert ok.significance is not None
+    assert ok.significance.metrics == ["faithfulness", "relevance", "answered"]
+    with pytest.raises(ValidationError, match="not a pipeline"):
+        _config(tmp_path, judge={"model": "j"}, significance={"baseline": "nope"})
+    with pytest.raises(ValidationError, match="unknown answer metrics"):
+        _config(
+            tmp_path,
+            judge={"model": "j"},
+            significance={"baseline": "bm25 -> fake", "metrics": ["bleu"]},
+        )
+    with pytest.raises(ValidationError, match="need a judge"):
+        _config(tmp_path, significance={"baseline": "bm25 -> fake"})
+    # the answer rate needs no judge
+    _config(tmp_path, significance={"baseline": "bm25 -> fake", "metrics": ["answered"]})
+
+
+def test_compare_scores_pairs_only_queries_scored_for_both() -> None:
+    from rag_lab.eval.significance import compare_scores
+
+    scores: dict[str, dict[str, float | None]] = {
+        "base": {"a": 0.0, "b": 0.5, "c": None, "d": 1.0},
+        "sys": {"a": 1.0, "b": 1.0, "c": 1.0},  # d missing, c unscored in base
+        "empty": {"c": 1.0},
+    }
+    [c] = compare_scores(scores, "base", "relevance", resamples=200)
+    assert (c.system, c.queries) == ("sys", 2)
+    assert c.baseline_mean == pytest.approx(0.25)
+    assert c.delta == pytest.approx(0.75)
+    assert 0.0 < c.p_value <= 1.0
+    with pytest.raises(KeyError):
+        compare_scores(scores, "nope", "relevance")
+
+
+def test_run_experiment_reports_answer_significance(tmp_path: Path) -> None:
+    cfg = _config(
+        tmp_path,
+        judge={"model": "j"},
+        cache_dir=None,
+        significance={"baseline": "bm25 -> fake", "resamples": 100},
+    )
+    report = run_experiment(
+        cfg, lambda spec: FakeGenerator(), lambda spec: FakeJudge(), log=lambda msg: None
+    )
+    assert [(c.system, c.metric) for c in report.comparisons] == [
+        ("hashing -> fake", "faithfulness"),
+        ("hashing -> fake", "relevance"),
+        ("hashing -> fake", "answered"),
+    ]
+    answered = report.comparisons[2]
+    assert answered.queries == 5
+    assert answered.delta == 0.0  # the fake abstains on the same question in both pipelines
+    assert report.comparisons[0].queries == 4  # faithfulness: abstentions have none
+    assert "Paired tests against `bm25 -> fake`" in report.to_markdown()
+    assert len(report.to_json()["significance"]) == 3

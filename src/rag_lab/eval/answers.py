@@ -7,6 +7,11 @@ under ``prompts/``:
   passages support (``None`` when the answer makes no claim, e.g. an abstention);
 * **answer relevance**: a 1-5 rating of how directly the answer addresses the
   question, rescaled to 0-1.
+
+Faithfulness prompt ``v2`` also shows the question and asks for each statement's
+stance (asserted or rejected by the answer) separately from what the passages
+say, because ``v1`` judges listed claims that an answer refutes as the answer's
+own unsupported claims. Relevance prompt ``v2`` is identical to ``v1``.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
 from functools import cache
 from importlib import resources
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -101,10 +106,31 @@ def parse_json_object(text: str) -> dict[str, Any]:
 
 
 class ClaimVerdict(BaseModel):
-    """One factual claim from an answer and whether the context supports it."""
+    """One factual claim from an answer and whether the context supports it.
+
+    Prompt ``v1`` asks the judge for ``supported`` directly. From ``v2`` on the
+    judge reports whether the answer ``asserted`` or rejected the statement and
+    what the ``passages`` say about it; ``supported`` is derived from the two, so
+    that an answer correctly rejecting a claim the passages contradict counts as
+    faithful.
+    """
 
     claim: str
     supported: bool
+    asserted: bool | None = None
+    passages: Literal["support", "contradict", "silent"] | None = None
+
+    @classmethod
+    def from_reply(cls, raw: Any) -> ClaimVerdict:
+        """Parse one claim of the judge reply, in either the v1 or the stance format."""
+        if isinstance(raw, dict) and "passages" in raw:
+            asserted = raw.get("asserted")
+            if not isinstance(asserted, bool):
+                raise ValueError(f"claim 'asserted' must be a boolean, got {asserted!r}")
+            passages = raw["passages"]
+            supported = passages == ("support" if asserted else "contradict")
+            return cls.model_validate({**raw, "supported": supported})
+        return cls.model_validate(raw)
 
 
 class Judgement(BaseModel):
@@ -127,7 +153,7 @@ def parse_faithfulness(reply: dict[str, Any]) -> tuple[float | None, list[ClaimV
     raw = reply.get("claims")
     if not isinstance(raw, list):
         raise ValueError("faithfulness reply has no 'claims' list")
-    claims = [ClaimVerdict.model_validate(c) for c in raw]
+    claims = [ClaimVerdict.from_reply(c) for c in raw]
     if not claims:
         return None, []
     return sum(c.supported for c in claims) / len(claims), claims
@@ -231,7 +257,12 @@ class LLMJudge:
         steps: list[tuple[str, str, Callable[[dict[str, Any]], None]]] = [
             (
                 "faithfulness",
-                render(self._faithfulness, context=context, answer=answer.text),
+                render(
+                    self._faithfulness,
+                    context=context,
+                    question=answer.question,
+                    answer=answer.text,
+                ),
                 lambda reply: self._set_faithfulness(result, reply),
             ),
             (
