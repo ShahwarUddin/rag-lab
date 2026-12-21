@@ -1,0 +1,13 @@
+Decide whether the passages below are enough to answer the question, or what to search for next.
+
+Question: $question
+
+Searches done so far:
+$searched
+
+Passages:
+$passages
+
+The evidence is sufficient when the passages contain the information needed to answer the question, or to show that a claim in it is false. Otherwise, say what information is missing and write one new search query for it that differs from the searches done so far.
+
+Reply with JSON only: {"sufficient": true or false, "missing": "what is missing, or empty", "query": "the next search query, or empty"}

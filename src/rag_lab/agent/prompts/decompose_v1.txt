@@ -1,0 +1,5 @@
+Break the question below into at most $max_queries short search queries that together cover the facts needed to answer it. Each query must make sense on its own, without the original question. Use the vocabulary a document answering it would use. If the question asks about a single fact, return an empty list: the question itself is always searched.
+
+Question: $question
+
+Reply with JSON only: {"queries": ["...", "..."]}
