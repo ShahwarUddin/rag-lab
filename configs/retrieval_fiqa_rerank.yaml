@@ -39,3 +39,17 @@ retrievers:
     reranker: bge-reranker-v2-m3
     params: {batch_size: 128}
     candidates: 100
+  # fuse the reranked order with the first-stage order; weights tuned on the
+  # dev split (retrieval_fiqa_dev_rerank.yaml)
+  - type: hybrid
+    name: e5-large-v2+rerank+fused
+    components: [e5-large-v2, e5-large-v2+rerank]
+    weights: [0.8, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned+rerank+fused
+    components: [bm25+e5-large-v2-tuned, bm25+e5-large-v2-tuned+rerank]
+    weights: [1.0, 1.0]
+    rrf_k: 10
+    candidates: 200

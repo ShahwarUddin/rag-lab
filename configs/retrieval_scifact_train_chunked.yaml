@@ -1,0 +1,18 @@
+# SciFact train split on the chunked corpus of retrieval_scifact_chunked.yaml: rankings for
+# tuning its RRF weights (never tune on test). The run also saves chunk rankings, so the
+# sweep fuses chunks exactly as the hybrid does:
+#   rag-lab eval fusion runs/<this run> -c bm25 -c e5-large-v2 --rrf-k 10 --rrf-k 60
+name: retrieval_scifact_train_chunked
+dataset:
+  name: scifact
+  split: train
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}

@@ -33,6 +33,9 @@ def _chunks(n: int) -> list[Chunk]:
 
 def test_system_prompt_is_versioned() -> None:
     assert ABSTAIN_TEXT in load_system_prompt("v1")
+    v2 = load_system_prompt("v2")
+    assert ABSTAIN_TEXT in v2  # is_abstention still recognises v2 abstentions
+    assert "contradict" in v2
     with pytest.raises(ValueError, match="unknown prompt version"):
         load_system_prompt("v999")
     with pytest.raises(ValueError, match="look like"):
