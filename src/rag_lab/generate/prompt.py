@@ -22,7 +22,7 @@ ABSTAIN_TEXT = "I don't know based on the provided context."
 # fullwidth square brackets (U+FF3B/U+FF3D); both are accepted.
 _OPEN = re.escape("[" + chr(0x3010) + chr(0xFF3B))
 _CLOSE = re.escape("]" + chr(0x3011) + chr(0xFF3D))
-_CITATION_RE = re.compile(rf"[{_OPEN}](\d+(?:\s*,\s*\d+)*)[{_CLOSE}]")
+CITATION_RE = re.compile(rf"[{_OPEN}](\d+(?:\s*,\s*\d+)*)[{_CLOSE}]")
 _THINK_RE = re.compile(r"<think>.*?(?:</think>|\Z)", re.DOTALL)
 
 
@@ -78,7 +78,7 @@ def parse_citations(text: str, n_contexts: int) -> tuple[list[int], list[int]]:
     """
     valid: list[int] = []
     invalid: list[int] = []
-    for match in _CITATION_RE.finditer(text):
+    for match in CITATION_RE.finditer(text):
         for part in match.group(1).split(","):
             number = int(part)
             target = valid if 1 <= number <= n_contexts else invalid
@@ -89,7 +89,7 @@ def parse_citations(text: str, n_contexts: int) -> tuple[list[int], list[int]]:
 
 def remove_citations(text: str) -> str:
     """Replace every citation marker that :func:`parse_citations` reads with a space."""
-    return _CITATION_RE.sub(" ", text)
+    return CITATION_RE.sub(" ", text)
 
 
 AbstentionKind = Literal["answer", "bare", "explained", "answered"]

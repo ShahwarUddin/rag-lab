@@ -1,0 +1,9 @@
+Check the citations of an answer. Each statement below cites one or more passages by number. For every pair of a statement and a passage it cites, decide whether that passage supports the statement: the passage states it or directly implies it. A passage on the same topic that does not back the statement does not support it. When a statement rejects a claim, the citation supports it if the passage contradicts the claim.
+
+Passages:
+$passages
+
+Statements:
+$statements
+
+Reply with JSON only: {"checks": [{"statement": 1, "passage": 2, "supported": true or false}]} with one entry for every pair listed above.
