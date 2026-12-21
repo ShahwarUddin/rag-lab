@@ -23,6 +23,7 @@ from rag_lab.datasets import RetrievalDataset, load_dataset
 from rag_lab.embedding import get_embedder
 from rag_lab.eval.config import (
     BM25Config,
+    ChunkerConfig,
     DenseConfig,
     HybridConfig,
     RerankConfig,
@@ -128,6 +129,11 @@ def _metric_columns(ks: list[int]) -> list[str]:
 
 
 def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[Chunk]:
+    """Chunk the corpus as ``config.chunker`` says; see :func:`chunk_corpus`."""
+    return chunk_corpus(config.chunker, dataset)
+
+
+def chunk_corpus(chunker_config: ChunkerConfig | None, dataset: RetrievalDataset) -> list[Chunk]:
     """Chunk the corpus, or index each document whole as ``"title text"`` without a chunker.
 
     Chunkers only see ``Document.text``. With ``prepend_title`` (the default) each
@@ -135,10 +141,10 @@ def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[
     see the same words; the chunk's ``start_char``/``end_char`` still refer to the
     document text.
     """
-    if config.chunker is not None:
-        chunker = get_chunker(config.chunker.name, **config.chunker.params)
+    if chunker_config is not None:
+        chunker = get_chunker(chunker_config.name, **chunker_config.params)
         chunks = chunk_documents(chunker, dataset.corpus)
-        if not config.chunker.prepend_title:
+        if not chunker_config.prepend_title:
             return chunks
         titles = {d.id: d.title for d in dataset.corpus if d.title}
         return [
@@ -153,12 +159,13 @@ def make_chunks(config: RetrievalEvalConfig, dataset: RetrievalDataset) -> list[
     ]
 
 
-def _build(
+def build_retriever(
     spec: BM25Config | DenseConfig | HybridConfig | RerankConfig,
     chunks: list[Chunk],
     built: dict[str, Retriever],
     cache_dir: Path | None,
 ) -> Retriever:
+    """Build the retriever ``spec`` over ``chunks``; ``built`` holds earlier ones by name."""
     if isinstance(spec, BM25Config):
         return BM25Index(chunks, k1=spec.k1, b=spec.b)
     if isinstance(spec, DenseConfig):
@@ -189,7 +196,7 @@ def run_retrieval_eval(config: RetrievalEvalConfig) -> RetrievalReport:
     results: list[RetrieverResult] = []
     for spec in config.retrievers:
         start = time.perf_counter()
-        retriever = _build(spec, chunks, built, config.cache_dir)
+        retriever = build_retriever(spec, chunks, built, config.cache_dir)
         if isinstance(retriever, DenseRetriever):
             retriever.prepare(query_texts)
         build_seconds = time.perf_counter() - start

@@ -59,6 +59,50 @@ def data_stats(
         rprint(f"  {key}: {value}")
 
 
+@app.command("run")
+def run(
+    config: Annotated[
+        Path,
+        typer.Option(exists=True, dir_okay=False, help="Experiment YAML, e.g. configs/rag_*.yaml."),
+    ],
+    limit: Annotated[
+        int | None, typer.Option(min=0, help="Override the dataset query limit for a quick run.")
+    ] = None,
+    output_dir: Annotated[
+        Path | None, typer.Option(help="Override the config's output_dir.")
+    ] = None,
+    force: Annotated[
+        bool, typer.Option(help="Re-run even if this config hash already has results.")
+    ] = False,
+) -> None:
+    """Run a whole RAG experiment (retrieve, generate, judge) and write JSON + markdown."""
+    from pydantic import ValidationError
+
+    from rag_lab.experiment import ExperimentConfig, run_experiment, write_report
+    from rag_lab.experiment.runner import run_directory
+
+    try:
+        cfg = ExperimentConfig.from_yaml(config)
+    except ValidationError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--config") from exc
+    updates: dict[str, object] = {}
+    if limit is not None:
+        updates["dataset"] = cfg.dataset.model_copy(update={"limit": limit})
+    if output_dir is not None:
+        updates["output_dir"] = output_dir
+    cfg = ExperimentConfig.model_validate(cfg.model_copy(update=updates).model_dump())
+
+    existing = run_directory(cfg) / "results.md"
+    if existing.is_file() and not force:
+        typer.echo(existing.read_text(encoding="utf-8"))
+        rprint(f"cached run {existing.parent} (use --force to re-run)")
+        return
+    report = run_experiment(cfg)
+    directory = write_report(report)
+    typer.echo(report.to_markdown())
+    rprint(f"written to {directory}")
+
+
 eval_app = typer.Typer(help="Evaluate pipeline stages.", no_args_is_help=True)
 app.add_typer(eval_app, name="eval")
 
