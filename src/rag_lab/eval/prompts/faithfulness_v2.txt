@@ -1,0 +1,25 @@
+You check whether an answer is supported by the context passages it was written from.
+
+The question is shown only so that you know what the answer refers to; do not judge the question.
+
+Split the answer into its factual statements, as short, self-contained sentences. Go through the answer sentence by sentence and list every statement it makes about the subject or about what the passages say, including its reasoning and conclusions. Ignore citation markers such as [1] and phrasing that makes no factual claim. If the question asks about a claim, list the answer's overall verdict on that claim last; if the answer says the passages do not settle the claim, list no verdict.
+
+For each statement record:
+1. "asserted": true if the answer asserts the statement, false if the answer rejects it. Answers often quote a claim in order to reject it ("X is refuted", "contrary to X"); for such a statement write X and set "asserted" to false.
+2. "passages": "support" if the passages state or directly imply the statement, "contradict" if they state its opposite, "silent" otherwise. Decide from the passages alone, never from the answer's own reasoning. A statement the passages only make plausible is "silent": a correlation is not a cause, a suggestion is not a finding, and a result in one setting does not cover another.
+
+Context passages:
+
+$context
+
+Question:
+
+$question
+
+Answer:
+
+$answer
+
+Reply with JSON only, in exactly this shape:
+{"claims": [{"claim": "<statement>", "asserted": true, "passages": "support"}, {"claim": "<statement>", "asserted": false, "passages": "contradict"}]}
+If the answer makes no factual claim, reply {"claims": []}.

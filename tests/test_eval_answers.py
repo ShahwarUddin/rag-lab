@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,6 +20,8 @@ from rag_lab.eval.answers import (
 )
 from rag_lab.generate.base import Answer
 from rag_lab.models import Chunk
+
+LABELS_FIXTURE = Path(__file__).parent / "fixtures" / "faithfulness_labels.jsonl"
 
 # --- lexical metrics --------------------------------------------------------
 
@@ -89,6 +92,61 @@ def test_parse_faithfulness() -> None:
         parse_faithfulness({"verdict": "yes"})
     with pytest.raises(ValueError):
         parse_faithfulness({"claims": [{"claim": "a"}]})
+
+
+def test_faithfulness_v2_prompt_shows_the_question() -> None:
+    faith = load_judge_prompt("faithfulness", "v2")
+    for placeholder in ("$context", "$question", "$answer"):
+        assert placeholder in faith
+    assert "$question" not in load_judge_prompt("faithfulness", "v1")
+    assert load_judge_prompt("relevance", "v2") == load_judge_prompt("relevance", "v1")
+
+
+def test_parse_faithfulness_stance_format() -> None:
+    # an answer that rejects a claim the passages contradict is faithful; one that
+    # rejects a claim the passages say nothing about, or asserts a contradicted one, is not
+    reply = {
+        "claims": [
+            {"claim": "X helps", "asserted": False, "passages": "contradict"},
+            {"claim": "X harms", "asserted": True, "passages": "support"},
+            {"claim": "Y helps", "asserted": False, "passages": "silent"},
+            {"claim": "Z helps", "asserted": True, "passages": "contradict"},
+        ]
+    }
+    score, parsed = parse_faithfulness(reply)
+    assert score == pytest.approx(0.5)
+    assert [c.supported for c in parsed] == [True, True, False, False]
+    assert parsed[0].asserted is False
+    assert parsed[0].passages == "contradict"
+    # a stance-format claim ignores a stray 'supported' field
+    stray = {"claim": "a", "asserted": True, "passages": "silent", "supported": True}
+    assert parse_faithfulness({"claims": [stray]})[0] == 0.0
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"claim": "a", "asserted": "yes", "passages": "support"},
+        {"claim": "a", "passages": "support"},
+        {"claim": "a", "asserted": True, "passages": "maybe"},
+    ],
+)
+def test_parse_faithfulness_stance_format_rejects(claim: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        parse_faithfulness({"claims": [claim]})
+
+
+def test_hand_labelled_faithfulness_fixture() -> None:
+    rows = [json.loads(line) for line in LABELS_FIXTURE.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 100
+    assert {r["split"] for r in rows} == {"dev", "test"}
+    assert sum(r["refutation"] for r in rows) == 50
+    assert all(isinstance(r["faithful"], bool) and r["note"] for r in rows)
+    assert len({(r["query_id"], r["answer"]) for r in rows}) == 100
+    # dev and test never share an answer from the same generator for the same claim
+    dev = {(r["query_id"], r["pipeline"].split(" -> ")[1]) for r in rows if r["split"] == "dev"}
+    test = {(r["query_id"], r["pipeline"].split(" -> ")[1]) for r in rows if r["split"] == "test"}
+    assert not dev & test
 
 
 @pytest.mark.parametrize(("score", "expected"), [(1, 0.0), (3, 0.5), (5, 1.0), (4.0, 0.75)])
@@ -165,6 +223,21 @@ def test_judge_scores_both_metrics() -> None:
     assert faith_req["response_format"] == {"type": "json_object"}
     assert faith_req["temperature"] == 0.0
     assert faith_req["extra_body"] == {"reasoning_effort": "low"}
+
+
+def test_judge_v2_shows_question_and_scores_rejections() -> None:
+    claims = [
+        {"claim": "The tower is in Lyon", "asserted": False, "passages": "contradict"},
+        {"claim": "The tower is in Paris", "asserted": True, "passages": "support"},
+    ]
+    fake = _FakeCompletions([json.dumps({"claims": claims}), json.dumps({"score": 5})])
+    answer = _answer("Not Lyon: it is in Paris [1].")
+    result = _judge(fake, prompt_version="v2").judge(answer, _CONTEXTS)
+    assert result.faithfulness == 1.0
+    assert result.prompt_version == "v2"
+    faith_prompt = fake.requests[0]["messages"][1]["content"]
+    assert "Where is the Eiffel Tower?" in faith_prompt
+    assert "$" not in faith_prompt
 
 
 def test_judge_records_malformed_replies_without_raising() -> None:
