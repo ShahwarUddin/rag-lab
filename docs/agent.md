@@ -76,6 +76,34 @@ Findings:
 
 Raw records and traces: `runs/2026-12-21-agent-smoke/` (script `runs/agent_smoke.py`).
 
+## In the experiment runner (2026-12-22)
+
+Any pipeline in a `rag-lab run` config can run through the agent by adding an `agent:`
+section, which takes the fields of `AgentConfig`:
+
+```yaml
+pipelines:
+  - {retriever: hybrid, generator: qwen2.5-32b}
+  - {retriever: hybrid, generator: qwen2.5-32b, agent: {max_rounds: 3}}
+```
+
+- **Naming:** the pipeline is reported as `hybrid -> qwen2.5-32b (agent)`; `label:` overrides
+  the name.
+- **Chat model:** `chat:` names another generator whose model makes the planning and
+  verification calls. The default is the pipeline's own generator.
+- **Passages:** `max_contexts` must equal the experiment's `top_k`, so the answer and the
+  retrieval metrics see as many passages as the plain pipelines.
+- **Caching:** whole agent runs are cached by corpus, retriever lineage, models, loop settings
+  and question.
+- **Outputs:** every trace and citation check goes to `traces.jsonl`, and `results.md` adds LLM
+  calls, tokens, latency, searches, stop reasons and the verifier's citation support.
+
+The comparison with the tuned retrievers and judge prompt v2 is in `docs/results.md`
+("Agentic vs plain pipeline with the tuned retrievers"). Again it finds no gain, at 2.6-2.9x
+the tokens. It also finds that the evidence pool's RRF ranks the answer passages worse than
+the tuned retriever alone.
+
 Next steps:
-- The full M3 comparison: the tuned hybrid retrievers, LLM-judge scores and more questions.
+- Keep the first search's top passages in the pool and only fill free slots from follow-up
+  searches, then re-measure.
 - Act on failed citation checks, for example by re-answering without the unsupported passages.
