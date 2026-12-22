@@ -40,7 +40,7 @@ from rag_lab.experiment.config import (
     PipelineConfig,
 )
 from rag_lab.generate import Answer, Generator, get_generator
-from rag_lab.generate.prompt import DEFAULT_PROMPT_VERSION
+from rag_lab.generate.prompt import DEFAULT_PROMPT_VERSION, is_abstention
 from rag_lab.index import DenseRetriever, Retriever
 from rag_lab.models import Chunk
 
@@ -294,6 +294,18 @@ def summarize_judgements(
     }
 
 
+def rederive_abstention(answer: Answer) -> Answer:
+    """``answer`` with ``abstained`` recomputed from its text by the current detector.
+
+    Cached answers keep the flag of the detector that was current when they were
+    generated; recomputing it keeps old caches consistent with fresh answers.
+    """
+    abstained = is_abstention(answer.text)
+    if abstained == answer.abstained:
+        return answer
+    return answer.model_copy(update={"abstained": abstained})
+
+
 def _contexts_key(contexts: Sequence[Chunk]) -> list[list[str]]:
     return [[c.id, c.text] for c in contexts]
 
@@ -373,7 +385,7 @@ def run_experiment(
         key = _answer_key(spec, question, ctx)
         cached = cache.get("answers", key)
         if cached is not None:
-            return Answer.model_validate(cached)
+            return rederive_abstention(Answer.model_validate(cached))
         answer = gen.generate(question, ctx)
         cache.put("answers", key, answer.model_dump(mode="json"))
         return answer

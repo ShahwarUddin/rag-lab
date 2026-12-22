@@ -242,6 +242,23 @@ def test_run_experiment_end_to_end_and_cached(tmp_path: Path) -> None:
     assert again.summaries[0].answers == bm25.answers
 
 
+def test_cached_answers_get_the_current_abstention_flag(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, pipelines=[{"retriever": "bm25", "generator": "fake"}])
+    run_experiment(cfg, lambda spec: FakeGenerator(), log=lambda msg: None)
+    # rewrite the cache as an older detector would have: flags inverted
+    paths = list((tmp_path / "cache" / "answers").rglob("*.json"))
+    assert len(paths) == 5
+    for path in paths:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["abstained"] = not data["abstained"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+    gen = FakeGenerator()
+    report = run_experiment(cfg, lambda spec: gen, log=lambda msg: None)
+    assert gen.calls == 0
+    assert report.summaries[0].answers["abstention_rate"] == pytest.approx(1 / 5)
+    assert [r.answer.abstained for r in report.records].count(True) == 1
+
+
 def test_missing_key_skips_generator_and_judge(tmp_path: Path) -> None:
     cfg = _config(
         tmp_path,
