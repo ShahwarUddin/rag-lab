@@ -25,40 +25,43 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
   - [x] speed up BM25 search: postings as precomputed numpy arrays plus partial top-k sort; fiqa test search 17.2 s -> 0.6 s with identical rankings (on `main`)
   - [ ] chunked-corpus benchmark (recursive chunker, 256 tokens) to check whether chunking changes the ranking of retrievers before M2 uses chunks for generation
     - [x] run on both datasets: the ranking of retrievers is unchanged; chunks now keep document titles (`prepend_title`, default on); 128-token chunks hurt BM25 (PR #10)
-    - [x] re-tune RRF weights on chunked dev/train splits: the sweep now fuses chunk rankings exactly as the hybrid does; the whole-document weights transfer (only FiQA BM25 + e5 moves 0.5 -> 0.4, -0.002 on test, p = 0.28), on branch `feat/chunk-fusion` (awaiting review)
+    - [x] re-tune RRF weights on chunked dev/train splits: the sweep now fuses chunk rankings exactly as the hybrid does; the whole-document weights transfer (only FiQA BM25 + e5 moves 0.5 -> 0.4, -0.002 on test, p = 0.28) (PR #11)
     - [ ] 128-token chunks: re-tune fusion with the chunk-level sweep (the FiQA fusion gain vanished with whole-document weights)
 
 ## M2: generation and evaluation (week of Dec 19)
 - [x] `rag_lab.rerank`: `Reranker` protocol, `RerankingRetriever`, `CrossEncoderReranker` (bge-reranker-v2-m3 offline), a model-free `overlap` reranker, a `rerank` retriever type in eval configs, FiQA/SciFact benchmark in `docs/results.md` (PR #9). The Cohere reranker is dropped (no key).
-  - [x] fuse the reranker rank with the first-stage rank (tuned on dev/train): +0.020 / +0.030 nDCG@10 over reranking alone on FiQA (p < 0.001), about +0.01 on SciFact (n.s.); best 0.473 FiQA, 0.756 SciFact, on branch `feat/chunk-fusion` (awaiting review)
-  - [ ] use the fused reranked retrievers in the end-to-end benchmark
+  - [x] fuse the reranker rank with the first-stage rank (tuned on dev/train): +0.020 / +0.030 nDCG@10 over reranking alone on FiQA (p < 0.001), about +0.01 on SciFact (n.s.); best 0.473 FiQA, 0.756 SciFact (PR #11)
+  - [x] use the fused reranked retrievers in the end-to-end benchmark: hybrid + rerank + fused feeding Qwen2.5-32B on 100 SciFact / 100 FiQA queries, judge v2 (`configs/rag_*_agent.yaml`); best plain nDCG@5 (0.797 / 0.432) but answer metrics not significantly different from the tuned hybrid, on branch `feat/agent-runner` (awaiting review)
 - [x] `rag_lab.generate`: `Generator` protocol, versioned answer prompt with citation markers, one `OpenAICompatibleGenerator` for OpenAI, Groq and local vLLM by base URL, own retries with `latency_s` / `retries` / `retry_wait_s`; providers without a key are skipped (PR #8)
   - [x] local Qwen2.5-32B-Instruct-AWQ and Qwen2.5-7B-Instruct on vLLM from a separate tool environment (not in `uv.lock`)
-  - [x] answer prompt `v2`: a contradiction of the question is an answer; SciFact abstentions 54% -> 28% at the same faithfulness, on branch `feat/experiment-runner` (awaiting review); tick when merged
+  - [x] answer prompt `v2`: a contradiction of the question is an answer; SciFact abstentions 54% -> 28% at the same faithfulness (PR #14)
 - [ ] `rag_lab.eval.answers`: LLM-as-judge faithfulness and answer relevance, exact-match / token-F1, judge prompts versioned under `src/rag_lab/eval/prompts/`
   - [x] `LLMJudge`, exact match, token F1, prompts `v1`, first judge scores (PR #7)
-  - [x] check the judge against a second model: local Qwen2.5-32B vs Groq gpt-oss-120b on 30 SciFact answers agree on "fully faithful" for 80%; disagreements adjudicated by hand (`docs/results.md`, on `feat/experiment-runner`)
-  - [x] faithfulness prompt `v2`: 100 hand-labelled SciFact answers (60 dev, 40 held out, half refutations) as a fixture; a stance-based reply format (asserted/rejected x support/contradict/silent) lifts agreement on refutations from 0.55 to 0.70 on held-out answers, with both the local 32B judge and gpt-oss-120b; opt-in, on branch `feat/judge-v2` (awaiting review)
+  - [x] check the judge against a second model: local Qwen2.5-32B vs Groq gpt-oss-120b on 30 SciFact answers agree on "fully faithful" for 80%; disagreements adjudicated by hand (`docs/results.md`, PR #14)
+  - [x] faithfulness prompt `v2`: 100 hand-labelled SciFact answers (60 dev, 40 held out, half refutations) as a fixture; a stance-based reply format (asserted/rejected x support/contradict/silent) lifts agreement on refutations from 0.55 to 0.70 on held-out answers, with both the local 32B judge and gpt-oss-120b; opt-in (PR #12)
   - [ ] decide the default judge prompt after review (v2 recommended for SciFact; its stricter handling of advice on FiQA is not validated by hand labels)
   - [ ] faithfulness cannot rank generators yet: by hand 32B is fully faithful on 82% of labelled answers vs 66% for 7B, but both judge prompts score them within 2 points, and the 12-pipeline grid's generator order flips between v1 and v2. Try a stronger or multi-sample judge against the fixture before reporting generator faithfulness
   - [x] abstention detection: answers that start with the fixed "I don't know" sentence and then answer anyway now count as answered (`classify_abstention`, 230 hand-labelled continuations as a fixture: no false answers, 9 of 12 recovered); prompt `v1` SciFact abstentions 54% -> 44%, prompt `v2` runs change by at most one answer per pipeline
-    - [ ] the runner's answer cache stores the old `abstained` flag: re-derive it from the text when summarising (on `feat/experiment-runner` after merge)
-- [x] Experiment runner: YAML config describes the whole pipeline; runs are cached by config hash; outputs JSON + markdown; `rag-lab run --config ...`, on branch `feat/experiment-runner` (awaiting review); tick when merged
+    - [x] the runner's answer cache stores the old `abstained` flag: it is now re-derived from the text on every cache hit (on `main`)
+- [x] Experiment runner: YAML config describes the whole pipeline; runs are cached by config hash; outputs JSON + markdown; `rag-lab run --config ...` (PR #14)
   - [x] per-dataset question template (SciFact claims asked as "supported or refuted?")
   - [x] relevance on non-abstained answers next to the abstention rate; citation rate; answer and judgement caches keyed by request content
   - [x] paired significance tests on faithfulness, relevance and answer rate against a baseline pipeline
-- [x] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on 100 SciFact claims, plus a 4 x 2 grid on 100 FiQA questions, all on local vLLM; tables and findings in `docs/results.md` (on `feat/experiment-runner`)
+- [x] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on 100 SciFact claims, plus a 4 x 2 grid on 100 FiQA questions, all on local vLLM; tables and findings in `docs/results.md` (PR #14)
   - [ ] README summary table once the judge prompt question above is settled (leave generator faithfulness out until a judge separates the generators)
   - [ ] latency in an unloaded run (the benchmark shared the GPU between generators and judge)
+    - [x] Qwen2.5-32B alone, one query at a time, 30 queries per dataset: plain 1.4-1.5 s per answer, agent 4.1-5.2 s (`runs/agent_latency.py`, on `feat/agent-runner`)
+    - [ ] the 7B generator and the full 12-pipeline grid
   - [ ] lower the abstention rate: about a third of SciFact claims end in "I don't know" with every retriever (recall@5 about 0.8); the improved detector confirms these are real abstentions, not detection errors; the agent's extra searches do not lower it either (56% vs 57%), so the lever is the answer prompt or the generator, not retrieval
 
 ## M3: agentic mode and demo (week of Dec 26)
-- [x] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step (versioned prompts, RRF evidence pool, `AgentTrace` as JSONL; `docs/agent.md`), on branch `feat/agent` (awaiting review); tick when merged
-  - [ ] act on failed citation checks (re-answer without unsupported passages, or drop the citation); today the checks are only reported
-  - [ ] agent mode in the experiment runner (`rag-lab run`) once `feat/experiment-runner` is merged, so the comparison gets cached answers and LLM-judge scores
-- [ ] Agentic vs plain pipeline on the same benchmark; cost and latency columns; analysis in `docs/results.md`
-  - [x] first run, BM25 top-5 and local Qwen2.5-32B on 100 SciFact + 100 FiQA questions: no significant gain in evidence hit rate (+0.04 / +0.03) or abstention, at 2.3x the tokens and 4x the latency; most SciFact abstentions happen with a relevant abstract already in context (`docs/agent.md`, on `feat/agent`)
-  - [ ] repeat with the tuned hybrid / fused reranked retrievers and the chosen judge prompt
+- [x] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step (versioned prompts, RRF evidence pool, `AgentTrace` as JSONL; `docs/agent.md`) (PR #13)
+  - [ ] act on failed citation checks (re-answer without unsupported passages, or drop the citation); today the checks are only reported (the verifier finds 95-98% of citations supported, so expect a small effect)
+  - [x] agent mode in the experiment runner: an `agent:` section on a pipeline, whole agent runs cached, `traces.jsonl`, LLM-call / token / latency columns for every pipeline, on branch `feat/agent-runner` (awaiting review)
+  - [ ] the evidence pool's unweighted RRF ranks the answer passages below the tuned retriever alone (nDCG@5 -0.015 SciFact, -0.03 FiQA): weight the first search in the pool's fusion, tune on dev/train
+- [x] Agentic vs plain pipeline on the same benchmark; cost and latency columns; analysis in `docs/results.md`
+  - [x] first run, BM25 top-5 and local Qwen2.5-32B on 100 SciFact + 100 FiQA questions: no significant gain in evidence hit rate (+0.04 / +0.03) or abstention, at 2.3x the tokens and 4x the latency; most SciFact abstentions happen with a relevant abstract already in context (`docs/agent.md`, PR #13)
+  - [x] repeat with the tuned hybrid / fused reranked retrievers and judge prompt v2: no significant change in answer rate, relevance or faithfulness (all p > 0.08), at 2.6-2.9x the tokens and 2.8-3.6x the unloaded latency, on branch `feat/agent-runner` (awaiting review)
 - [ ] Streamlit app (`apps/demo.py`): pick dataset/config, ask a question, see retrieved chunks, answer with citations, and the agent trace
 - [ ] README: architecture diagram (Mermaid), results table, quickstart, limitations
 - [ ] Tag `v0.1.0`
