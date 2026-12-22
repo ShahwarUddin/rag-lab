@@ -104,6 +104,6 @@ the tokens. It also finds that the evidence pool's RRF ranks the answer passages
 the tuned retriever alone.
 
 Next steps:
-- Keep the first search's top passages in the pool and only fill free slots from follow-up
-  searches, then re-measure.
+- Give the first search a higher weight in the pool's fusion (tuned on dev/train), then
+  re-measure.
 - Act on failed citation checks, for example by re-answering without the unsupported passages.

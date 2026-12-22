@@ -594,8 +594,10 @@ runs the agent's 25-41 s per SciFact query mostly measures queueing.
 - **The agent's evidence pool ranks worse than the tuned retriever alone.** nDCG@5 of the
   answer passages falls by 0.014-0.017 on SciFact and by 0.031-0.032 on FiQA. The pool fuses
   the searches with plain, unweighted RRF (`rrf_k=10`, 5 hits each), so sub-query hits push
-  out lower-ranked hits of the tuned first search. A pool that keeps the first search's
-  top passages and only fills free slots would not have this loss.
+  out lower-ranked hits of the tuned first search. Weighting the first search higher in the
+  pool's fusion, tuned on dev/train, should shrink this loss. Simply keeping the first
+  search's passages would not work: with 5 hits per search and 5 answer passages, that
+  makes the agent identical to the plain pipeline.
 - **More evidence rarely changes the outcome.**
   - The agent answers from a different passage set for 64-65% of SciFact claims and 94-97%
     of FiQA questions.
