@@ -17,7 +17,15 @@ answer, the citation checks and an `AgentTrace` of every step:
    or gives none.
 4. **answer**: any `Generator` answers from the top `max_contexts` passages.
 5. **verify** (`verify=True`): the model checks every pair of cited sentence and cited passage.
-   It does not edit the answer; the verdicts are in `AgentResult.citation_checks`.
+   The verdicts are in `AgentResult.citation_checks`.
+6. **repair** (`on_unsupported`, default `"report"`): what happens to citations the verifier
+   rejects. `"report"` leaves the answer alone. `"drop"` removes the rejected markers and
+   keeps the sentences. `"reanswer"` answers again without the passages that supported
+   none of their citations, fills the free slots from the evidence pool, verifies the new
+   answer and drops whatever still fails. A passage that supports one sentence stays, so
+   `"reanswer"` falls back to `"drop"` when no passage fails everywhere. The first answer is in
+   `AgentResult.draft` and the removed citations in `AgentResult.dropped`. A `repair` trace
+   step records the mode, the removed passages and the final text; it is not a model call.
 
 The prompts are versioned under `src/rag_lab/agent/prompts/` (`decompose_v1`, `decide_v1`,
 `verify_v1`). A malformed reply never raises: it is stored in `TraceStep.error` and the loop
@@ -79,3 +87,45 @@ Raw records and traces: `runs/2026-12-21-agent-smoke/` (script `runs/agent_smoke
 Next steps:
 - The full M3 comparison: the tuned hybrid retrievers, LLM-judge scores and more questions.
 - Act on failed citation checks, for example by re-answering without the unsupported passages.
+
+## Acting on rejected citations (2026-12-23)
+
+Setup:
+- 100 SciFact test claims and 100 FiQA test questions.
+- The tuned BM25 + e5 hybrid over 256-token chunks (`configs/rag_*_e2e.yaml`), top 5.
+- Plain mode (`decompose=False, max_rounds=1`), answer prompt `v2`.
+- Local Qwen2.5-32B-Instruct-AWQ as generator and verifier, `on_unsupported="reanswer"`.
+  The draft, both verdict sets and the re-answer are all in the trace, so `"drop"` is the
+  draft with its rejected markers removed.
+- Re-answered questions judged before and after with judge prompt `v2`.
+
+| dataset | answered | citations | supported | answers with a rejected citation | re-answered |
+|---|---|---|---|---|---|
+| SciFact | 67 | 134 | 121 of 128 verdicts (95%) | 7 | 1 |
+| FiQA | 66 | 240 | 229 of 239 verdicts (96%) | 7 | 4 |
+
+Findings:
+- **Rejections are rare.** 7% of answers on each dataset carry a rejected citation, which
+  bounds any effect. All 400 verify replies parsed. The verifier gave no verdict for 6
+  citations.
+- **The verifier is right most of the time, not always.** I read all 17 rejected pairs.
+  - In 10, the passage does not state the cited sentence. These are mostly advice
+    ("cross-reference several sources") or conclusions the model drew itself.
+  - 4 are borderline: an inference one step beyond the passage.
+  - In 3, the verifier is wrong and the passage plainly supports the sentence. Examples:
+    SciFact 384 (event rates by country income) and FiQA 6715 (who pays an IPO commission).
+- **Dropping is cheap and mostly right.** It needs no extra call and keeps every sentence.
+  On these 17 pairs it removes a wrong citation 10 times, a debatable one 4 times and a
+  correct one 3 times.
+- **Re-answering does not pay.** Only 5 answers qualify, because most rejected passages
+  support another sentence and so stay. Two of the five were triggered by a wrong rejection,
+  and those re-answers lost a supporting passage. Judge v2 on the five:
+  - faithfulness 0.95 -> 0.87, relevance 0.80 -> 0.75;
+  - no re-answer abstained;
+  - n = 5, so this is anecdotal.
+- **Recommendation.** Keep `"report"` as the default. Use `"drop"` when a displayed answer
+  should not carry citations the verifier rejected, as in the demo. Do not use `"reanswer"`
+  in benchmarks.
+
+Raw records, traces and the reviewed pairs: `runs/2026-12-23-citation-repair/` (scripts
+`runs/citation_repair.py`, `runs/citation_repair_report.py`).
