@@ -174,6 +174,7 @@ def test_split_statements_handles_other_whitespace() -> None:
         ({1: {1, 2}}, "Paris is the capital. The Seine flows there. [2][3] Rome [2]."),
         ({2: {2, 3}}, "Paris is the capital [1, 2]. The Seine flows there. Rome [2]."),
         ({2: {3}, 3: {2}}, "Paris is the capital [1, 2]. The Seine flows there. [2] Rome."),
+        ({2: {2}, 3: {2}}, "Paris is the capital [1, 2]. The Seine flows there. [3] Rome."),
         ({9: {1}}, "Paris is the capital [1, 2]. The Seine flows there. [2][3] Rome [2]."),
     ],
 )

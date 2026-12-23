@@ -243,15 +243,24 @@ def drop_citations(text: str, n_contexts: int, rejected: Mapping[int, set[int]])
     marker = re.compile(rf"(\s*){CITATION_RE.pattern}")
 
     def edit(sentence: str, bad: set[int]) -> str:
-        def one(m: re.Match[str]) -> str:
-            numbers = [n.strip() for n in m.group(2).split(",")]
-            kept = [n for n in numbers if int(n) not in bad]
-            if not kept:
-                return ""
-            body = m.group(0)[len(m.group(1)) :]
-            return f"{m.group(1)}{body[0]}{', '.join(kept)}{body[-1]}"
-
-        return marker.sub(one, sentence)
+        out: list[str] = []
+        pos, carry = 0, ""
+        for m in marker.finditer(sentence):
+            if m.start() > pos:
+                out.append(sentence[pos : m.start()])
+                carry = ""
+            space = m.group(1)
+            kept = [n.strip() for n in m.group(2).split(",") if int(n) not in bad]
+            if kept:
+                # a removed marker right before passes on its space: "it [1][2]" -> "it [2]"
+                body = m.group(0)[len(space) :]
+                out.append(f"{space or carry}{body[0]}{', '.join(kept)}{body[-1]}")
+                carry = ""
+            else:
+                carry = carry or space
+            pos = m.end()
+        out.append(sentence[pos:])
+        return "".join(out)
 
     spans = _cited_spans(text, n_contexts)
     for i in sorted(rejected, reverse=True):
