@@ -534,3 +534,63 @@ fully faithful and the agreement with the hand label:
 
 Judge prompt `v2` is opt-in (`prompt_version: v2`). `v1` stays the default until this is
 reviewed.
+
+## SciFact abstentions: answer prompt v3 and a stronger generator (2026-12-23)
+
+About a third of SciFact claims end in "I don't know" with every retriever and both local
+generators. I tried two levers on 100 SciFact *train* claims; the test claims stay untouched.
+Setup: the tuned hybrid, top 5 chunks, judge prompts `v2`
+(`configs/rag_scifact_train_prompts.yaml`).
+
+**Where the abstentions happen.** With prompt `v2`, Qwen2.5-32B abstains on 43 of 100 claims:
+- 32 of the 85 claims with a relevant abstract among the passages;
+- 11 of the 15 without one.
+
+In 29 of those 32 the generator saw every chunk of the relevant abstract, so a missing
+chunk is not the cause. I read all 32:
+- Most abstracts do not settle the claim. The claim names a number, a population or a
+  mechanism the abstract never mentions (for example "90% of SIDS deaths happen before 6
+  months" against an abstract on SIDS risk factors).
+- A handful follow from the abstract with one step of inference or a synonym. For example,
+  cold-induced "alternative activation" of macrophages is the claim's "M2-like phenotype".
+  The model declined these because they are not stated in the claim's words.
+
+**Answer prompt `v3`** (opt-in) allows answers that follow directly from the passages or
+state the answer in other words. It also allows background knowledge for terms only:
+synonyms and standard definitions.
+
+| answer prompt | abstained | faithfulness | relevance | relevance (answered) |
+|---|---:|---:|---:|---:|
+| v2 | 43% | 0.904 | 0.525 | 0.912 |
+| v3 | 42% | 0.883 | 0.527 | 0.886 |
+
+Paired against `v2`: answered +0.01 (p = 1.0), relevance +0.002 (p = 1.0), faithfulness
++0.031 on the 58 claims both answer (p = 0.23). Four claims flip:
+- two new answers that hold up (a refutation from response durations, an ATF4 claim);
+- one new abstention on a claim the passages refute;
+- one "I don't know ... but none provide ..." answer, which the abstention detector counted
+  as answered (fixed on `main`; the table counts it as an abstention).
+
+The synonym case above still abstains under `v3`, with the reason "does not specify the
+M2-like phenotype". An earlier draft without the terminology rule gave the same rates.
+**The prompt is not the lever for Qwen2.5-32B; `v3` is not adopted.**
+
+**A stronger generator abstains just as often.** On the first 60 of these train claims
+(`configs/rag_scifact_train_generators.yaml`, answer prompt `v2`), gpt-oss-120b on Groq
+(`reasoning_effort=low`, 60 requests) abstains on 42% against 43% for Qwen2.5-32B
+(answered +0.017, p = 1.0; relevance +0.008, p = 0.92). The two models abstain on largely
+the same claims: they agree on 53 of 60 (both abstain on 22, Cohen's kappa 0.76).
+gpt-oss-120b cites a passage in only 91% of its answers.
+
+**Likely explanation: many of these claims cannot be settled from their abstract.** BEIR's
+SciFact keeps every claim of the original splits: the train qrels cover all 809 train claims
+and the test set has all 300. As far as I know, the original data labels a sizeable share of
+claims (roughly a third) "not enough info": the claim cites the document, but the abstract
+neither supports nor contradicts it. On those claims "I don't know" is the right answer. That
+would explain a stable one-third abstention rate across retrievers, prompts and generators.
+BEIR's qrels drop the labels, so this needs the original SciFact claim files to confirm
+(requested). Until then, a lower SciFact abstention rate should not count as an improvement.
+
+Raw runs: `runs/rag_scifact_train_prompts-5290f7269104/`,
+`runs/rag_scifact_train_generators-b5fe251a3dba/` (hand-read abstentions in
+`abstentions.txt`; scripts `runs/abstain_v3_dump.py`, `runs/abstain_chunks.py`).
