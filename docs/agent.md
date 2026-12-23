@@ -106,7 +106,7 @@ Setup:
 
 Findings:
 - **Rejections are rare.** 7% of answers on each dataset carry a rejected citation, which
-  bounds any effect. All 400 verify replies parsed. The verifier gave no verdict for 6
+  bounds any effect. All 138 verify replies parsed. The verifier gave no verdict for 7
   citations.
 - **The verifier is right most of the time, not always.** I read all 17 rejected pairs.
   - In 10, the passage does not state the cited sentence. These are mostly advice
