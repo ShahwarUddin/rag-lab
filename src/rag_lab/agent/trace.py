@@ -8,12 +8,12 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-StepKind = Literal["decompose", "retrieve", "decide", "answer", "verify"]
+StepKind = Literal["decompose", "retrieve", "decide", "answer", "verify", "repair"]
 StopReason = Literal["sufficient", "max_rounds", "no_new_evidence", "repeated_query", "no_query"]
 
 
 class TraceStep(BaseModel):
-    """One step of the agent: a model call or a retrieval."""
+    """One step of the agent: a model call, a retrieval or a repair of the answer."""
 
     kind: StepKind
     round: int = Field(ge=0, description="Retrieve-read round of the step; 0 outside the loop")
@@ -38,8 +38,8 @@ class AgentTrace(BaseModel):
 
     @property
     def llm_calls(self) -> int:
-        """Number of model calls (every step except retrieval)."""
-        return sum(1 for s in self.steps if s.kind != "retrieve")
+        """Number of model calls (every step except retrieval and repair)."""
+        return sum(1 for s in self.steps if s.kind not in {"retrieve", "repair"})
 
     @property
     def searches(self) -> int:

@@ -16,6 +16,7 @@ from rag_lab.agent import (
     load_agent_prompt,
 )
 from rag_lab.agent.loop import (
+    drop_citations,
     normalize_query,
     parse_checks,
     parse_decision,
@@ -155,6 +156,32 @@ def test_split_statements_keeps_cited_sentences() -> None:
         ("The Seine flows there. [2][3]", [2, 3]),
     ]
     assert split_statements("", 3) == []
+
+
+def test_split_statements_handles_other_whitespace() -> None:
+    text = "  Paris [1].\n\n[2] Rome is in Italy [3]!  "
+    assert split_statements(text, 3) == [
+        ("Paris [1].\n\n[2]", [1, 2]),
+        ("Rome is in Italy [3]!", [3]),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("rejected", "expected"),
+    [
+        ({}, "Paris is the capital [1, 2]. The Seine flows there. [2][3] Rome [2]."),
+        ({1: {2}}, "Paris is the capital [1]. The Seine flows there. [2][3] Rome [2]."),
+        ({1: {1, 2}}, "Paris is the capital. The Seine flows there. [2][3] Rome [2]."),
+        ({2: {2, 3}}, "Paris is the capital [1, 2]. The Seine flows there. Rome [2]."),
+        ({2: {3}, 3: {2}}, "Paris is the capital [1, 2]. The Seine flows there. [2] Rome."),
+        ({9: {1}}, "Paris is the capital [1, 2]. The Seine flows there. [2][3] Rome [2]."),
+    ],
+)
+def test_drop_citations_edits_only_the_named_sentence(
+    rejected: dict[int, set[int]], expected: str
+) -> None:
+    text = "Paris is the capital [1, 2]. The Seine flows there. [2][3] Rome [2]."
+    assert drop_citations(text, 3, rejected) == expected
 
 
 def test_normalize_query() -> None:
@@ -341,3 +368,104 @@ def test_openai_compatible_chat() -> None:
         OpenAICompatibleChat("m", provider="nope", client=client)
     with pytest.raises(ValueError):
         OpenAICompatibleChat("m", max_tokens=0, client=client)
+
+
+# --- repair -------------------------------------------------------------------
+
+
+class ScriptedGenerator(FixedGenerator):
+    """Answers with the scripted texts in order."""
+
+    def __init__(self, *texts: str) -> None:
+        super().__init__(texts[0])
+        self.texts = list(texts)
+        self.seen: list[list[str]] = []
+
+    def generate(self, question: str, contexts: Sequence[Chunk]) -> Answer:
+        self.text = self.texts.pop(0)
+        self.seen.append([c.id for c in contexts])
+        return super().generate(question, contexts)
+
+
+def _checks(*verdicts: tuple[int, int, bool]) -> dict[str, Any]:
+    return {"checks": [{"statement": s, "passage": p, "supported": ok} for s, p, ok in verdicts]}
+
+
+PLAIN = {"decompose": False, "max_rounds": 1, "k": 3, "max_contexts": 3}
+
+
+def test_report_mode_leaves_the_answer_alone() -> None:
+    chat = ScriptedChat(_checks((1, 1, False)))
+    result = Agent(_index(), FixedGenerator("Paris [1]."), chat, AgentConfig(**PLAIN)).run(
+        "capital of France"
+    )
+    assert result.answer.text == "Paris [1]."
+    assert result.draft is None and result.dropped == []
+    assert [s.kind for s in result.trace.steps] == ["retrieve", "answer", "verify"]
+
+
+def test_drop_mode_removes_rejected_citations() -> None:
+    chat = ScriptedChat(_checks((1, 1, True), (1, 2, False), (2, 2, True)))
+    gen = FixedGenerator("Paris is the capital [1][2]. The Seine flows there [2].")
+    config = AgentConfig(**PLAIN, on_unsupported="drop")
+    result = Agent(_index(), gen, chat, config).run("capital of France")
+    assert result.answer.text == "Paris is the capital [1]. The Seine flows there [2]."
+    assert result.draft is not None and result.draft.text == gen.text
+    assert [(c.statement[:5], c.passage) for c in result.dropped] == [("Paris", 2)]
+    assert result.answer.cited_ids == result.answer.context_ids[:2]
+    steps = result.trace.steps
+    assert [s.kind for s in steps] == ["retrieve", "answer", "verify", "repair"]
+    assert steps[-1].data["removed_ids"] == [] and steps[-1].data["text"] == result.answer.text
+    assert result.trace.llm_calls == 2
+
+
+def test_drop_mode_does_nothing_when_every_citation_holds() -> None:
+    chat = ScriptedChat(_checks((1, 1, True)))
+    config = AgentConfig(**PLAIN, on_unsupported="drop")
+    result = Agent(_index(), FixedGenerator("Paris [1]."), chat, config).run("capital of France")
+    assert result.draft is None
+    assert result.trace.steps[-1].kind == "verify"
+
+
+def test_reanswer_mode_answers_again_without_rejected_passages() -> None:
+    chat = ScriptedChat(
+        _checks((1, 1, True), (2, 2, False), (2, 3, False)),
+        _checks((1, 1, True), (2, 2, False)),
+    )
+    gen = ScriptedGenerator("Paris [1]. The Seine [2][3].", "Paris [1]. The Seine [1][2].")
+    config = AgentConfig(**{**PLAIN, "k": 5}, on_unsupported="reanswer")
+    result = Agent(_index(), gen, chat, config).run("capital of France river Seine")
+    first, second = gen.seen
+    pool = [h.chunk.id for h in _index().search("capital of France river Seine", k=5)]
+    assert first == pool[:3]
+    # passages 2 and 3 supported nothing: they leave, the next two from the pool come in
+    assert second == [pool[0], *pool[3:5]]
+    assert result.draft is not None and result.draft.text == "Paris [1]. The Seine [2][3]."
+    assert result.answer.text == "Paris [1]. The Seine [1]."
+    # the checks are those of the new answer; a missing verdict is not a rejection
+    verdicts = [(c.passage, c.supported) for c in result.citation_checks]
+    assert verdicts == [(1, True), (1, None), (2, False)]
+    kinds = [s.kind for s in result.trace.steps]
+    assert kinds == ["retrieve", "answer", "verify", "answer", "verify", "repair"]
+    assert result.trace.steps[3].data["repair"] is True
+    assert result.trace.steps[-1].data["removed_ids"] == pool[1:3]
+    assert result.trace.llm_calls == 4
+
+
+def test_reanswer_mode_keeps_a_passage_that_supports_something() -> None:
+    chat = ScriptedChat(_checks((1, 1, True), (2, 1, False)))
+    gen = ScriptedGenerator("Paris [1]. The Seine [1].")
+    config = AgentConfig(**PLAIN, on_unsupported="reanswer")
+    result = Agent(_index(), gen, chat, config).run("capital of France")
+    assert len(gen.seen) == 1  # nothing to remove, so only the citation is dropped
+    assert result.answer.text == "Paris [1]. The Seine."
+
+
+def test_reanswer_may_abstain() -> None:
+    chat = ScriptedChat(_checks((1, 1, False)))
+    gen = ScriptedGenerator("Paris [1].", ABSTAIN_TEXT)
+    config = AgentConfig(**PLAIN, on_unsupported="reanswer")
+    result = Agent(_index(), gen, chat, config).run("capital of France")
+    assert result.answer.abstained
+    assert result.citation_checks == [] and result.dropped == []
+    assert [s.kind for s in result.trace.steps][-2:] == ["answer", "repair"]
