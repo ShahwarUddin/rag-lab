@@ -117,7 +117,8 @@ _LACKING_RE = re.compile(
     r"(?:mention|provide|contain|discuss|address|specify|compare|define|give|state|make|"
     r"include|cover|extend|say|indicate|confirm|comment|offer|explain|establish|"
     r"specifically|directly|explicitly)\b"
-    r"|\bnone\s+(?:of|\w+ly)\b"
+    r"|\bnone\s+(?:of|\w+ly|(?:mention|provide|contain|discuss|address|specify|give|state|"
+    r"include|say|indicate|report)s?)\b"
     r"|\bno\s+(?:\w+\s+)?(?:information|mention|data|statement|details?)\b"
     r"|\bnot\s+(?:\w+\s+)?(?:mentioned|specified|addressed|provided|stated|given|discussed)\b"
 )
