@@ -4,20 +4,62 @@ A reproducible lab for building and evaluating retrieval-augmented generation (R
 
 Every stage is pluggable and named in a YAML config, so a benchmark run is a config file and a command:
 
-| Stage | Implementations (planned) |
-|---|---|
-| Datasets | BEIR (FiQA, SciFact) from a local cache, synthetic fixtures |
-| Chunking | fixed-size, recursive, semantic |
-| Embedding | bge-m3, e5-large-v2 (local), OpenAI text-embedding-3 |
-| Retrieval | BM25, dense (cosine), hybrid with reciprocal rank fusion |
-| Reranking | bge-reranker-v2-m3 (local) |
-| Generation | OpenAI, Groq (gpt-oss-120b/20b, qwen3.8-27b), Qwen2.5-32B-Instruct-AWQ and Qwen2.5-7B-Instruct served locally with vLLM; all through the OpenAI client |
-| Evaluation | recall@k, MRR, nDCG; faithfulness and answer relevance via an LLM judge (local vLLM or Groq); EM / F1; paired significance tests |
-| Agentic mode | query decomposition, iterative retrieval, citation self-check, step traces |
+| Stage | Implementations | Module |
+|---|---|---|
+| Datasets | BEIR FiQA and SciFact from the local Hugging Face cache, a six-document synthetic set for tests | `rag_lab.datasets` |
+| Chunking | fixed-size and recursive (paragraph > sentence > fixed), tokens or characters, document titles prepended | `rag_lab.chunking` |
+| Embedding | bge-m3 and e5-large-v2 (local, GPU when available), OpenAI text-embedding-3, a model-free hashing embedder; disk cache keyed by model and text | `rag_lab.embedding` |
+| Retrieval | BM25 (own implementation), dense cosine index, hybrid with weighted reciprocal rank fusion | `rag_lab.index` |
+| Reranking | bge-reranker-v2-m3 cross-encoder (local), a model-free overlap reranker, optional fusion with the first-stage rank | `rag_lab.rerank` |
+| Generation | one OpenAI-compatible generator for OpenAI, Groq and local vLLM (Qwen2.5-32B-Instruct-AWQ, Qwen2.5-7B-Instruct); versioned prompts with citation markers | `rag_lab.generate` |
+| Evaluation | recall@k, MRR@k, nDCG@k; LLM-judge faithfulness and relevance (versioned prompts); exact match, token F1; abstention and citation rates; paired bootstrap / randomization tests | `rag_lab.eval` |
+| Experiments | one YAML file per experiment, runs cached by config hash and request content, JSON and markdown reports | `rag_lab.experiment` |
+| Agentic mode | query decomposition, iterative retrieve-read loop with a stopping rule, citation self-check, JSONL step traces | `rag_lab.agent` |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph offline["Offline, once per corpus"]
+        D[BEIR dataset<br/>local HF cache] --> C[Chunker]
+        C --> E[Embedder<br/>bge-m3 / e5]
+        C --> B[BM25 index]
+        E --> V[Dense index]
+    end
+    subgraph query["Per question"]
+        Q[Question] --> R{{Retriever}}
+        B --> R
+        V --> R
+        R -->|RRF hybrid| RR[Reranker<br/>bge-reranker-v2-m3]
+        RR --> G[Generator<br/>vLLM / Groq / OpenAI]
+        G --> A[Answer with citations]
+    end
+    subgraph agent["Agent mode"]
+        Q --> P[Decompose] --> R
+        RR --> DEC[Decide: enough evidence?]
+        DEC -->|follow-up query| R
+        DEC -->|yes| G
+        A --> VER[Verify citations]
+    end
+    A --> J[Judge and metrics<br/>faithfulness, relevance,<br/>nDCG, abstention]
+    VER --> T[(Trace JSONL)]
+    J --> O[(runs/: JSON + markdown)]
+```
+
+Each box is a small protocol in `src/rag_lab/<stage>/base.py` with implementations beside it and a registry, so configs refer to implementations by name.
 
 ## Status
 
-Early development (December 2026). See `ROADMAP.md` for what exists and what is next; results will appear in `docs/results.md` as they are produced.
+The retrieval, reranking, generation, evaluation and agent stages are implemented and benchmarked (December 2026). `ROADMAP.md` tracks what exists and what is next. `docs/results.md` records every experiment, including the negative results, with configs to reproduce them. `docs/agent.md` describes the agent loop.
+
+## Limitations
+
+- **Two English BEIR datasets only.** FiQA (financial questions) and SciFact (scientific claims) are the test bed. Nothing has been measured on other domains or on a private document set yet.
+- **The faithfulness judge cannot rank generators.** Checked against 100 hand-labelled SciFact answers, both judge prompts score Qwen2.5-32B and Qwen2.5-7B within 2 points of each other, although by hand they differ by 16. Generator faithfulness is therefore not reported as a headline number.
+- **SciFact abstentions are not scored for correctness.** A third or more of SciFact claims end in "I don't know" (33-41% across the end-to-end pipelines). BEIR drops the original claim labels, so the honest abstentions (on "not enough info" claims) cannot be told apart from missed answers.
+- **The agent costs more than it gains so far.** In the first comparison (BM25 top 5, Qwen2.5-32B, 100 SciFact and 100 FiQA questions), the agent loop did not significantly improve the evidence hit rate or the abstention rate, at about 2.3x the tokens and 4x the latency of the plain pipeline.
+- **Latency columns are not unloaded latencies.** The end-to-end benchmarks shared one GPU between the generators and the judge.
+- **Local inference assumes one large GPU.** Generators and the judge run on vLLM servers that are started separately; hosted providers (Groq, OpenAI) need keys in `.env` and are skipped when a key is missing.
 
 ## Quickstart
 
