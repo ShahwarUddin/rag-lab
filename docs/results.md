@@ -510,6 +510,46 @@ Highlights: every dense or hybrid pipeline beats it on relevance (32B +0.09 to +
 - The 32B is also the judge, so its lead on relevance (answered) could include
   self-preference; the Groq cross-check above found the two judges close on relevance.
 
+## Unloaded latency of the end-to-end grids (2026-12-24)
+
+**Setup.** The pipelines of `configs/rag_scifact_e2e.yaml` and `configs/rag_fiqa_e2e.yaml` on
+the first 30 queries of each, one query at a time, with no judge and no answer cache. Both vLLM
+servers were up on one GPU (Qwen2.5-32B-AWQ at 0.45, Qwen2.5-7B at 0.25 of its memory), but only
+one request was in flight at any moment. Generation is the duration of the successful request,
+as recorded by the generator. Retrieval was timed separately, one search per query after a
+warm-up, with document embeddings cached and the query embedded per search. Medians, in
+seconds (scratch script `runs/grid_latency.py`).
+
+| pipeline | SciFact generation (p90) | SciFact total | FiQA generation (p90) | FiQA total |
+|---|---:|---:|---:|---:|
+| bm25 -> 32b | 1.41 (2.17) | 1.41 | 0.87 (2.92) | 0.87 |
+| bm25 -> 7b | 0.91 (1.63) | 0.91 | 1.04 (1.40) | 1.04 |
+| e5 -> 32b | 1.25 (2.09) | 1.26 | 1.82 (3.03) | 1.83 |
+| e5 -> 7b | 1.08 (1.92) | 1.08 | 1.17 (1.45) | 1.18 |
+| hybrid -> 32b | 1.20 (2.16) | 1.20 | 1.81 (2.49) | 1.82 |
+| hybrid -> 7b | 0.97 (1.71) | 0.97 | 1.18 (1.54) | 1.19 |
+| bm25+rerank -> 32b | 1.46 (2.10) | 1.69 | | |
+| bm25+rerank -> 7b | 1.03 (1.99) | 1.27 | | |
+| e5+rerank -> 32b | 1.21 (2.00) | 1.45 | 2.08 (2.89) | 2.31 |
+| e5+rerank -> 7b | 1.01 (1.62) | 1.25 | 1.37 (1.62) | 1.58 |
+| hybrid+rerank -> 32b | 1.09 (1.84) | 1.33 | | |
+| hybrid+rerank -> 7b | 0.96 (1.67) | 1.20 | | |
+
+### Findings
+
+- **Unloaded, every pipeline answers in about 1-2 s.** The 8-14 s of the 32B in the benchmark
+  tables above was queueing behind 16 concurrent queries and the judge, not model speed.
+- **The 7B is only modestly faster.** Its median is 1.1-1.6x lower than the 32B's on the same
+  retriever, even though it writes longer answers (80-95 completion tokens on average against
+  54-63 on SciFact). The 32B's p90 is clearly worse (1.8-3.0 s against 1.4-2.0 s). The exception is
+  FiQA with BM25, where the 32B abstains on half of the questions; its fixed one-line
+  abstention brings the median down to 0.87 s.
+- **Retrieval is negligible except for the reranker.** BM25, e5 and the hybrid each take at
+  most 0.01 s per query. The cross-encoder rescoring 100 chunks adds 0.19-0.24 s, which is 8-20%
+  of an answer's total time.
+- Abstention rates on these 30-query subsets (SciFact 33-47%, FiQA 7-50%) follow the full
+  runs: on FiQA the 7B answers far more often than the 32B.
+
 ## Faithfulness judge prompt v2 (2026-12-19)
 
 Judges using faithfulness prompt `v1` treat a claim that the answer *refutes* as one of the
