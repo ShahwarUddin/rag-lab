@@ -58,7 +58,7 @@ The retrieval, reranking, generation, evaluation and agent stages are implemente
 - **The faithfulness judge cannot rank generators.** Checked against 100 hand-labelled SciFact answers, both judge prompts score Qwen2.5-32B and Qwen2.5-7B within 2 points of each other, although by hand they differ by 16. Generator faithfulness is therefore not reported as a headline number.
 - **SciFact abstentions are not scored for correctness.** A third or more of SciFact claims end in "I don't know" (33-41% across the end-to-end pipelines). BEIR drops the original claim labels, so the honest abstentions (on "not enough info" claims) cannot be told apart from missed answers.
 - **The agent costs more than it gains so far.** In the first comparison (BM25 top 5, Qwen2.5-32B, 100 SciFact and 100 FiQA questions), the agent loop did not significantly improve the evidence hit rate or the abstention rate, at about 2.3x the tokens and 4x the latency of the plain pipeline.
-- **Latency columns are not unloaded latencies.** The end-to-end benchmarks shared one GPU between the generators and the judge.
+- **Benchmark latency columns include queueing.** The end-to-end benchmarks shared one GPU between the generators and the judge. Unloaded, one query at a time, every pipeline answers in about 1-2 s (`docs/results.md`); the agent's unloaded cost is not measured on `main` yet.
 - **Local inference assumes one large GPU.** Generators and the judge run on vLLM servers that are started separately; hosted providers (Groq, OpenAI) need keys in `.env` and are skipped when a key is missing.
 
 ## Quickstart
