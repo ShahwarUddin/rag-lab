@@ -1,0 +1,17 @@
+# BEIR SciFact train split on 128-token recursive chunks (title prepended): rankings
+# for re-tuning the RRF weights at this chunk size (never tune on test). The chunk-level sweep:
+#   rag-lab eval fusion runs/<this run> -c bm25 -c e5-large-v2 --rrf-k 10 --rrf-k 60
+name: retrieval_scifact_train_chunked_128
+dataset:
+  name: scifact
+  split: train
+chunker:
+  name: recursive
+  params: {size: 128, overlap: 32, unit: tokens}
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}

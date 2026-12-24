@@ -130,7 +130,8 @@ most 0.006.
   default for chunked runs.
 - **Smaller chunks hurt BM25 and erase the FiQA fusion gain.** At 128 tokens, BM25 falls to
   0.216 on FiQA and the tuned hybrid's lead over e5 shrinks from +0.020 to +0.003 (p = 0.60).
-  The fusion weights were tuned on whole documents and may need re-tuning for short chunks.
+  The fusion weights were tuned on whole documents, but re-tuning them on 128-token chunks
+  does not restore the gain (see "Re-tuning fusion on 128-token chunks" below).
   bge-m3 benefits on SciFact (0.676) but not on FiQA.
 
 **Defaults for M2:** recursive chunks of 256 tokens with the title prepended. Retrieve with
@@ -168,6 +169,42 @@ swept with `-c bm25 -c <dense> --rrf-k 10 --rrf-k 60`.
 moves one weight by 0.1 on a flat optimum and changes nothing measurable on test, so the M2
 defaults stay as they are. The 128-token question above (where the FiQA fusion gain vanished)
 remains open. The exact chunk-level sweep is now available for it.
+
+### Re-tuning fusion on 128-token chunks (2026-12-24)
+
+**Question.** At 128 tokens the FiQA fusion gain over e5 fell from +0.020 to +0.003. Is that
+just a matter of weights tuned for whole documents?
+
+**Setup.** Recursive chunks of 128 tokens (overlap 32, title prepended), as in the ablation
+above. Weights swept with the chunk-level sweep on FiQA dev / SciFact train
+(`configs/retrieval_{fiqa_dev,scifact_train}_chunked_128.yaml`, `-c bm25 -c <dense>
+--rrf-k 10 --rrf-k 60`), then evaluated once on test (`configs/retrieval_{fiqa,scifact}_chunked_128.yaml`).
+
+| pair | whole-document weights (BM25, `rrf_k`) | 128-token tuned weights | dev/train nDCG@10 |
+|---|---|---|---:|
+| FiQA BM25 + bge-m3 | 0.1, 10 | 0.1, 10 | 0.408 |
+| FiQA BM25 + e5-large-v2 | 0.5, 10 | **0.2**, 10 | 0.451 (0.443 at 0.5; e5 alone 0.442) |
+| SciFact BM25 + bge-m3 | 0.8, 10 | 0.8, 10 | 0.735 |
+| SciFact BM25 + e5-large-v2 | 0.4, 10 | **0.3**, 10 | 0.761 (0.760 at 0.4; e5 alone 0.753) |
+
+**Test** (nDCG@10, 128-token chunks; paired tests over all test queries):
+
+| | FiQA | SciFact |
+|---|---:|---:|
+| e5-large-v2 alone | 0.420 | 0.724 |
+| BM25 + e5, whole-document weights | 0.422 | 0.732 |
+| BM25 + e5, 128-token weights | 0.424 | 0.736 |
+| 128-token weights vs e5 alone | +0.004 [-0.002, +0.009], p = 0.17 | +0.013 [+0.001, +0.024], p = 0.027 |
+| 128-token weights vs whole-document weights | +0.001 [-0.005, +0.008], p = 0.71 | +0.004 [-0.004, +0.012], p = 0.31 |
+| for reference: BM25 + e5 on 256-token chunks | 0.440 | 0.737 |
+
+**Finding.** Re-tuning does not bring back the FiQA fusion gain. The dev optimum moves to a
+smaller BM25 weight (0.2), and on test the hybrid then just about matches e5 alone. So the gain
+disappears because BM25 gets weaker on short chunks (0.232 -> 0.216 on FiQA test), not because
+the weights are wrong. On SciFact the re-tuned hybrid is marginally better than e5 alone, but
+no better than the whole-document weights. Both hybrids at 128 tokens stay below the 256-token
+hybrid, so 256-token chunks remain the default and the 128-token weights are kept in the
+configs only for reference.
 
 ## Cross-encoder reranking (2026-12-15)
 
