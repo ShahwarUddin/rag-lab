@@ -611,3 +611,69 @@ fully faithful and the agreement with the hand label:
 
 Judge prompt `v2` is opt-in (`prompt_version: v2`). `v1` stays the default until this is
 reviewed.
+
+## A stronger or multi-sample judge? (2026-12-25)
+
+The previous section left one question open: can any judge rank the two generators on
+faithfulness? By hand, Qwen2.5-32B is fully faithful on 82% of its 50 labelled answers and the
+7B on 66%. I scored the same 100 hand-labelled SciFact answers (60 dev, 40 test) with several
+judge variants. All but the last used the local Qwen2.5-32B judge:
+
+- **Sampling.** Faithfulness prompt `v2`, 7 samples at temperature 0.8. An answer counts as
+  fully faithful when at least *m* of the 7 samples say so; *m* was chosen on dev.
+- **A "check" field.** Before each stance, the judge writes one or two sentences comparing the
+  statement with the passages, with a list of typical errors (other population, correlation
+  read as cause, hypothesis read as finding, detail no passage mentions).
+- **A "quote" field.** For each statement, the judge copies the passage words that state it.
+  Optionally, a support or contradict stance counts only if the quote really occurs in the
+  passages.
+- **A stronger model.** gpt-oss-120b on Groq with `reasoning_effort=high`, on the 40 test
+  answers. The run stopped after 24 answers: Groq's rate limits allow about one such request
+  per minute, and requests began to fail. Six of the 24 replies were empty or invalid JSON.
+
+| judge | agreement, dev (60) | agreement, test (40) | unfaithful caught (of 26) | faithful flagged (of 74) | fully faithful, 32B / 7B |
+|---|---:|---:|---:|---:|---:|
+| hand labels | 1.00 | 1.00 | 26 | 0 | 0.82 / 0.66 |
+| `v2`, greedy | 0.77 | 0.75 | 8 | 6 | 0.88 / 0.84 |
+| `v2`, 7 samples, at least 5 agree | 0.72 | 0.75 | 8 | 9 | 0.86 / 0.80 |
+| `v2`, 7 samples, all 7 agree | 0.68 | 0.72 | 8 | 12 | 0.82 / 0.78 |
+| "check" field, greedy | 0.67 | 0.75 | 3 | 7 | 0.92 / 0.88 |
+| "quote" field, greedy | 0.73 | 0.62 | 12 | 17 | 0.74 / 0.68 |
+| "quote" field, quotes verified | 0.65 | 0.47 | 15 | 31 | 0.54 / 0.54 |
+| "quote" field, 7 samples, at least 4 agree | 0.68 | 0.47 | 18 | 32 | 0.54 / 0.46 |
+
+On the 24 test answers that gpt-oss-120b (reasoning high) judged, it agrees with the hand label
+on 16, against 18 for the greedy `v2` 32B judge on the same answers. It catches 1 of the 5
+unfaithful answers there; the 32B judge catches 2.
+
+### Findings
+
+- **No variant ranks the generators.** Every judge puts the two generators within 0.08 of
+  each other, while the hand labels separate them by 0.16. On the 40 held-out answers, every
+  variant rates the 7B at least as high as the 32B; by hand the 32B is ahead there by 0.10.
+- **The judge misses most unfaithful answers.** Greedy `v2` catches 8 of 26, and sampling
+  does not catch a single extra one. Of the 18 that greedy `v2`, the "check" variant and
+  sampled `v2` all miss, 8 are clear errors and 10 are borderline:
+  - misreadings of a passage (a confidence interval that includes 1 read as an association;
+    an activator-inhibitor pair read as its denial);
+  - facts from outside knowledge;
+  - a passage on one topic presented as evidence for another.
+  These are the errors that require reading the passage closely, and the 32B judge reads them
+  the way the generator did.
+- **Strictness only trades one error for another.** The quote prompt and its sampled
+  version catch more unfaithful answers (12-18), but they also flag 17-32 faithful ones, and
+  test agreement drops to 0.47-0.62. Verifying the quotes makes it worse: the judge often
+  paraphrases or joins quotes with "...", so correct support gets rejected.
+- **Asking for reasoning makes the judge more lenient.** The "check" field catches only 3
+  unfaithful answers: the judge talks itself into support.
+- **Sampling adds no signal.** As a score, the share of samples that call an answer fully
+  faithful separates faithful from unfaithful answers barely better than chance: AUC 0.58 for
+  `v2` and 0.64 for the quote prompt, on all 100 answers.
+- **Decision.** Generator faithfulness stays out of the reports. Judge prompt `v2` stays the
+  recommended prompt for SciFact; none of the variants beats it on held-out agreement. A judge
+  that could rank these generators would need to be clearly stronger than the generators
+  themselves, and Groq's daily limits do not allow running such a judge over a full grid.
+
+Scripts: `runs/judge_multi.py` (conditions and cached replies), `runs/judge_multi_report.py`,
+`runs/judge_multi_misses.py`, `runs/judge_groq_partial.py`.
+
