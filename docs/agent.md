@@ -132,6 +132,28 @@ nDCG@5 of the answer passages (p: paired randomization test against weight 1):
   it cannot beat the tuned retriever. With the default weight it answers from slightly worse
   passages than the plain pipeline. The extra searches can only help as additional passages:
   the plain top 5 kept in place (large weight) plus the best new hits, with a larger
-  `max_contexts`. That has not been tested yet.
+  `max_contexts`. But retrieving deeper is just as good (below).
+
+### Extending instead of replacing
+
+`runs/pool_extend.py` compares two lists of the same length, on the same tuning traces:
+
+- **plain:** the retriever's top 8 (or 10);
+- **agent:** the plain top 5 followed by the 3 (or 5) best new passages from the sub-queries.
+
+The first search of every trace matched the plain top 5.
+
+| split | retriever | recall@8 plain / agent | recall@10 plain / agent |
+|---|---|---:|---:|
+| SciFact train | hybrid | 0.855 / 0.845 | 0.865 / 0.870 |
+| SciFact train | hybrid+rerank+fused | 0.885 / 0.875 | 0.885 / 0.875 |
+| FiQA dev | hybrid | 0.493 / 0.475 | 0.515 / 0.485 |
+| FiQA dev | hybrid+rerank+fused | 0.535 / 0.537 | 0.564 / 0.553 |
+
+None of the differences is significant (all p > 0.15). nDCG and the share of questions with
+any relevant document behave the same way. **The sub-queries find no better extra evidence
+than asking the tuned retriever for more passages.** On these datasets the agent's searching
+does not pay for its 2.6-2.9x tokens through better evidence. Any gain would have to come from
+the decide/verify steps, and the benchmark found none in the answer metrics.
 
 Traces: `runs/pool/`; sweep tables: `uv run python runs/pool_sweep.py <dataset> <split> <traces>`.
