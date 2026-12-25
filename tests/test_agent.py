@@ -174,6 +174,20 @@ def test_evidence_pool_fuses_ranks_and_reports_new_ids() -> None:
     assert [c.id for c in pool.top(1)] == ["b"]
 
 
+def test_evidence_pool_weights_a_search() -> None:
+    def order(weight: float) -> list[str]:
+        pool = EvidencePool(rrf_k=1)
+        pool.add([_hit("a", 1), _hit("b", 2)], weight=weight)
+        pool.add([_hit("b", 1), _hit("c", 2)])
+        return [c.id for c in pool.top(3)]
+
+    assert order(1.0) == ["b", "a", "c"]  # b: 1/3 + 1/2 beats a: 1/2
+    assert order(4.0) == ["a", "b", "c"]  # a: 4/2 beats b: 4/3 + 1/2
+    pool = EvidencePool()
+    with pytest.raises(ValueError, match="weight"):
+        pool.add([_hit("d", 1)], weight=0.0)
+
+
 # --- the loop ---------------------------------------------------------------
 
 
@@ -309,6 +323,21 @@ def test_first_search_can_differ_from_the_question() -> None:
     assert queries == ["capital of Italy", "Tiber river"]  # the repeat of the query is dropped
     assert "Claim: capital of Italy" in chat.prompts[0]
     assert result.answer.question.startswith("Is this claim")
+
+
+def test_first_search_weight_keeps_the_first_search_on_top() -> None:
+    plain = [h.chunk.id for h in _index().search("capital of Italy", k=3)]
+
+    def contexts(weight: float) -> list[str]:
+        chat = ScriptedChat({"queries": ["Tiber river Seine river"]}, {"sufficient": True})
+        config = AgentConfig(verify=False, k=3, max_contexts=3, first_search_weight=weight)
+        result = Agent(_index(), FixedGenerator("Rome [1]."), chat, config).run("capital of Italy")
+        weights = [s.data["weight"] for s in result.trace.steps if s.kind == "retrieve"]
+        assert weights == [weight, 1.0]
+        return result.answer.context_ids
+
+    assert contexts(1.0) != plain
+    assert contexts(10.0) == plain
 
 
 # --- chat model -------------------------------------------------------------
