@@ -206,6 +206,70 @@ no better than the whole-document weights. Both hybrids at 128 tokens stay below
 hybrid, so 256-token chunks remain the default and the 128-token weights are kept in the
 configs only for reference.
 
+### Semantic chunking (2026-12-26)
+
+**Question.** Does cutting documents where the topic shifts give better chunks than the
+recursive chunker's structural cuts?
+
+**Setup.** The `semantic` chunker splits each document into sentences, embeds them with
+bge-m3, and marks a cut between two adjacent sentences when their cosine similarity is at or
+below the `percentile`-th percentile of all adjacent pairs in the corpus. It then merges
+sentences greedily into chunks of 32 to 256 tokens, with the title prepended as before. The
+percentile was chosen from 5 / 10 / 20 on SciFact train and from 5 / 10 on FiQA dev. Both
+pick 5, the setting with the fewest cuts. Test configs:
+`configs/retrieval_{fiqa,scifact}_semantic.yaml`. Embedding every sentence once takes
+about 2 minutes for FiQA (422k sentences) and 17 s for SciFact (48k), both on the GPU.
+
+| chunks per document, mean tokens | FiQA | SciFact |
+|---|---|---|
+| recursive, 256 tokens | 1.14, 116 | 1.20, 168 |
+| semantic, percentile 5 | 1.29, 103 | 1.42, 142 |
+| semantic, percentile 10 | 1.44, 92 | 1.64, 123 |
+| semantic, percentile 20 | 1.71, 78 | 2.06, 98 |
+| recursive, 128 tokens | 1.58, 84 | 2.17, 93 |
+
+**Tuning** (nDCG@10 on dev/train, delta vs recursive 256 tokens):
+
+| | FiQA dev BM25 | FiQA dev e5 | SciFact train BM25 | SciFact train e5 |
+|---|---:|---:|---:|---:|
+| recursive, 256 tokens | 0.238 | 0.444 | 0.662 | 0.754 |
+| semantic, p5 | -0.002 | -0.005 | -0.004 | -0.002 |
+| semantic, p10 | -0.003 | -0.008 | -0.006 | -0.006 |
+| semantic, p20 | | | -0.010 (p = 0.02) | -0.004 |
+
+**Test** (nDCG@10, paired tests over all test queries). The random control keeps the
+chunker unchanged but feeds it random sentence vectors, so it makes about as many cuts as the
+p5 setting (76k vs 74k FiQA chunks, 7.6k vs 7.4k SciFact) at random places:
+
+| | FiQA BM25 | FiQA e5 | FiQA BM25 + e5 | SciFact BM25 | SciFact e5 | SciFact BM25 + e5 |
+|---|---:|---:|---:|---:|---:|---:|
+| recursive, 256 tokens | 0.232 | 0.421 | 0.440 | 0.663 | 0.725 | 0.737 |
+| semantic, p5 | 0.219 | 0.412 | 0.427 | 0.667 | 0.725 | 0.732 |
+| semantic - recursive, p | -0.012, < 0.001 | -0.009, 0.018 | -0.014, 0.001 | +0.003, 0.44 | -0.000, 0.95 | -0.005, 0.23 |
+| random cuts, same rate | 0.221 | 0.408 | 0.428 | 0.653 | 0.727 | 0.735 |
+| semantic - random, p | -0.002, 0.64 | +0.004, 0.48 | -0.002, 0.78 | +0.013, 0.047 | -0.002, 0.74 | -0.003, 0.61 |
+
+The hybrids use the fusion weights of the 256-token chunks (FiQA 0.5, SciFact 0.4).
+
+**Findings.**
+
+- **Semantic chunking does not help on these corpora.** On FiQA it is significantly worse than
+  the recursive chunker for every retriever (-0.009 to -0.014 nDCG@10). On SciFact it is no
+  different. On the tuning splits, every additional cut costs a little.
+- **Where the cuts fall barely matters; how many cuts there are does.** At the same rate, random
+  cuts score the same as similarity-chosen cuts in five of six comparisons. The exception is
+  SciFact BM25 (+0.013, p = 0.047), which is weak evidence among six tests. The FiQA loss looks
+  like the 128-token result again: more and smaller chunks weaken BM25 and the best-chunk
+  document score.
+- **Why:** documents in both corpora are short, and each is about one topic (a forum answer,
+  an abstract). The recursive chunker already leaves 89% of FiQA and 73% of SciFact documents
+  whole, so any extra cut splits up a single answer or abstract. Semantic chunking may still
+  pay off on long, multi-topic documents. That needs a corpus we do not have yet (see
+  "evaluation on a private document set" in the roadmap).
+
+The recursive 256-token chunker stays the default. `semantic` remains available as a
+registered chunker for longer documents.
+
 ## Cross-encoder reranking (2026-12-15)
 
 **Setup.** Chunked corpus as above (recursive, 256 tokens, titles prepended), full test splits.
