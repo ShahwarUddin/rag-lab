@@ -18,7 +18,7 @@ _CJK_END = r"[\u3002\uff01\uff1f]"
 SENTENCE = re.compile(rf"(?<={_END})\s+|(?<={_END}{_CLOSE})\s+|(?<={_CJK_END})\s*")
 
 
-def _split(text: str, span: Span, separator: re.Pattern[str]) -> list[Span]:
+def split_span(text: str, span: Span, separator: re.Pattern[str]) -> list[Span]:
     """Split ``span`` at ``separator`` matches, dropping the separators."""
     start, end = span
     out: list[Span] = []
@@ -55,7 +55,7 @@ class RecursiveChunker:
             return [span]
         separators = (PARAGRAPH, SENTENCE)
         if level < len(separators):
-            parts = _split(text, span, separators[level])
+            parts = split_span(text, span, separators[level])
             if len(parts) == 1:
                 return self._pieces(text, parts[0], level + 1)
             return [p for part in parts for p in self._pieces(text, part, level + 1)]
