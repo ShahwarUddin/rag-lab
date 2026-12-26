@@ -75,6 +75,14 @@ uv run rag-lab eval retrieval --config configs/retrieval_fiqa.yaml
 uv run rag-lab run --config configs/rag_scifact_smoke.yaml
 ```
 
+## Demo app
+
+```bash
+uv run streamlit run apps/demo.py
+```
+
+Pick any experiment config under `configs/` (`rag_*.yaml`), a retriever, a generator and plain or agent mode, then ask a dataset query or your own question. The page shows the answer with the verdict of the citation check, the passages it was generated from (cited, rejected and relevant passages are marked; relevance from the qrels is shown only for dataset queries) and the agent trace with tokens and latency per step. The generators in the configs are local vLLM servers; start the ones the config names first (commands in each config's header). `RAG_LAB_DEMO_CONFIGS` points the app at another folder of configs. All logic lives in `rag_lab.demo`; `apps/demo.py` only draws it.
+
 ## License
 
 MIT
