@@ -28,7 +28,16 @@ class Chunker(Protocol):
 
 
 def chunk_documents(chunker: Chunker, documents: Iterable[Document]) -> list[Chunk]:
-    """Chunk every document and concatenate the results."""
+    """Chunk every document and concatenate the results.
+
+    Chunkers with a ``chunk_many`` method (the semantic chunker, which embeds
+    sentences in batches and sets one threshold for the whole corpus) get all
+    documents in one call.
+    """
+    chunk_many = getattr(chunker, "chunk_many", None)
+    if callable(chunk_many):
+        chunks: list[Chunk] = chunk_many(list(documents))
+        return chunks
     return [c for doc in documents for c in chunker.chunk(doc)]
 
 

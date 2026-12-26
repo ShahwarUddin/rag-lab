@@ -149,4 +149,4 @@ def test_registry_and_chunk_documents() -> None:
     assert [(c.doc_id, c.text) for c in chunks] == [("x", "a b"), ("x", "c"), ("z", "d")]
     assert isinstance(get_chunker("recursive"), RecursiveChunker)
     with pytest.raises(KeyError):
-        get_chunker("semantic")
+        get_chunker("no-such-chunker")

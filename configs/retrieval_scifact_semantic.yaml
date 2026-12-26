@@ -1,0 +1,33 @@
+# BEIR SciFact test split with the corpus cut by the semantic chunker: sentences embedded
+# with bge-m3, a cut at the 5% least similar adjacent sentence pairs of the corpus (chosen
+# on the train split from 5/10/20), chunks between 32 and 256 tokens, title prepended.
+# Compare with retrieval_scifact_chunked.yaml (recursive chunker, 256 tokens).
+name: retrieval_scifact_semantic
+dataset:
+  name: scifact
+  split: test
+chunker:
+  name: semantic
+  params:
+    size: 256
+    overlap: 32
+    unit: tokens
+    min_size: 32
+    percentile: 5
+    embedder: bge-m3
+    batch_size: 128
+    cache_dir: runs/cache/embeddings
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+significance: {baseline: e5-large-v2, metric: ndcg@10}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  # fusion weights of the recursive 256-token chunks (tuned on the train split)
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200

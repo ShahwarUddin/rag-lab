@@ -9,10 +9,12 @@ from __future__ import annotations
 from rag_lab.chunking.base import Chunker, chunk_documents
 from rag_lab.chunking.fixed import FixedSizeChunker
 from rag_lab.chunking.recursive import RecursiveChunker
+from rag_lab.chunking.semantic import SemanticChunker
 
-CHUNKERS: dict[str, type[FixedSizeChunker] | type[RecursiveChunker]] = {
+CHUNKERS: dict[str, type[FixedSizeChunker] | type[RecursiveChunker] | type[SemanticChunker]] = {
     "fixed": FixedSizeChunker,
     "recursive": RecursiveChunker,
+    "semantic": SemanticChunker,
 }
 
 
@@ -30,6 +32,7 @@ __all__ = [
     "Chunker",
     "FixedSizeChunker",
     "RecursiveChunker",
+    "SemanticChunker",
     "chunk_documents",
     "get_chunker",
 ]
