@@ -14,6 +14,10 @@ One run of :class:`Agent` does the following, logging every step in an :class:`A
 4. **answer**: the generator answers from the top ``max_contexts`` passages.
 5. **verify** (optional): the model checks, for every cited sentence, whether each
    passage it cites supports it.
+6. **repair** (optional, ``on_unsupported``): act on citations the verifier rejected,
+   either by dropping those citation markers from the answer (``"drop"``) or by
+   answering again without the passages that supported none of their citations,
+   checking the new answer and dropping whatever still fails (``"reanswer"``).
 
 With ``decompose=False`` and ``max_rounds=1`` the agent makes no planning call and
 answers from the plain top-``max_contexts`` retrieval, i.e. it reduces to the
@@ -25,10 +29,10 @@ from __future__ import annotations
 import re
 import string
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from functools import cache
 from importlib import resources
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -66,6 +70,9 @@ def _render(template: str, **values: str) -> str:
     return string.Template(template).safe_substitute(values)
 
 
+RepairMode = Literal["report", "drop", "reanswer"]
+
+
 class AgentConfig(BaseModel):
     """Knobs of the agent loop."""
 
@@ -80,6 +87,10 @@ class AgentConfig(BaseModel):
     verify: bool = True
     prompt_version: str = "v1"
     max_context_chars: int | None = Field(default=2000, ge=1)
+    on_unsupported: RepairMode = Field(
+        default="report",
+        description="What to do with rejected citations: report them, drop them, or re-answer",
+    )
 
 
 class CitationCheck(BaseModel):
@@ -96,7 +107,15 @@ class AgentResult(BaseModel):
 
     answer: Answer
     trace: AgentTrace
-    citation_checks: list[CitationCheck] = Field(default_factory=list)
+    citation_checks: list[CitationCheck] = Field(
+        default_factory=list, description="Verdicts of the last citation check"
+    )
+    draft: Answer | None = Field(
+        default=None, description="The first answer, when a repair changed it"
+    )
+    dropped: list[CitationCheck] = Field(
+        default_factory=list, description="Rejected citations removed from the final answer"
+    )
 
     @property
     def supported_citation_rate(self) -> float | None:
@@ -175,26 +194,80 @@ def parse_decision(text: str) -> tuple[bool, str, str]:
     return sufficient, missing.strip(), " ".join(query.split())
 
 
+def _sentence_spans(text: str) -> list[tuple[int, int]]:
+    """``(start, end)`` offsets of the sentences of ``text``, whitespace trimmed.
+
+    Citation markers placed after a sentence's full stop (``"Claim. [2] Next."``)
+    belong to that sentence.
+    """
+    bounds = [0] + [i for m in _SENTENCE_END_RE.finditer(text) for i in m.span()] + [len(text)]
+    spans: list[tuple[int, int]] = []
+    for start, end in zip(bounds[::2], bounds[1::2], strict=True):
+        lead = _LEADING_CITATIONS_RE.match(text, start, end)
+        if spans and lead:
+            spans[-1] = (spans[-1][0], start + len(lead.group(0).rstrip()))
+            start = lead.end()
+        part = text[start:end]
+        if part.strip(" .;,"):
+            start += len(part) - len(part.lstrip())
+            end -= len(part) - len(part.rstrip())
+            spans.append((start, end))
+    return spans
+
+
+def _cited_spans(text: str, n_contexts: int) -> list[tuple[int, int, list[int]]]:
+    spans = []
+    for start, end in _sentence_spans(text):
+        valid, _ = parse_citations(text[start:end], n_contexts)
+        if valid:
+            spans.append((start, end, valid))
+    return spans
+
+
 def split_statements(text: str, n_contexts: int) -> list[tuple[str, list[int]]]:
     """Sentences of ``text`` that cite valid passages, each with its passage numbers.
 
     Citation markers placed after a sentence's full stop (``"Claim. [2] Next."``)
     belong to that sentence. Sentences without a valid citation are left out.
     """
-    sentences: list[str] = []
-    for part in _SENTENCE_END_RE.split(text.strip()):
-        lead = _LEADING_CITATIONS_RE.match(part)
-        if sentences and lead:
-            sentences[-1] = f"{sentences[-1]} {lead.group(0).strip()}"
-            part = part[lead.end() :]
-        if part.strip(" .;,"):
-            sentences.append(part.strip())
-    statements = []
-    for sentence in sentences:
-        valid, _ = parse_citations(sentence, n_contexts)
-        if valid:
-            statements.append((sentence, valid))
-    return statements
+    return [(text[s:e], valid) for s, e, valid in _cited_spans(text, n_contexts)]
+
+
+def drop_citations(text: str, n_contexts: int, rejected: Mapping[int, set[int]]) -> str:
+    """Remove the citations ``rejected`` maps to from ``text``; the sentences stay.
+
+    ``rejected`` maps a 1-based statement number of :func:`split_statements` to the
+    passage numbers whose citations to remove in that sentence only. A marker that
+    loses all its numbers disappears together with the space before it.
+    """
+    marker = re.compile(rf"(\s*){CITATION_RE.pattern}")
+
+    def edit(sentence: str, bad: set[int]) -> str:
+        out: list[str] = []
+        pos, carry = 0, ""
+        for m in marker.finditer(sentence):
+            if m.start() > pos:
+                out.append(sentence[pos : m.start()])
+                carry = ""
+            space = m.group(1)
+            kept = [n.strip() for n in m.group(2).split(",") if int(n) not in bad]
+            if kept:
+                # a removed marker right before passes on its space: "it [1][2]" -> "it [2]"
+                body = m.group(0)[len(space) :]
+                out.append(f"{space or carry}{body[0]}{', '.join(kept)}{body[-1]}")
+                carry = ""
+            else:
+                carry = carry or space
+            pos = m.end()
+        out.append(sentence[pos:])
+        return "".join(out)
+
+    spans = _cited_spans(text, n_contexts)
+    for i in sorted(rejected, reverse=True):
+        if 1 <= i <= len(spans) and rejected[i]:
+            start, end, _ = spans[i - 1]
+            text = text[:start] + edit(text[start:end], rejected[i]) + text[end:]
+    return text
 
 
 def parse_checks(text: str) -> dict[tuple[int, int], bool]:
@@ -211,6 +284,40 @@ def parse_checks(text: str) -> dict[tuple[int, int], bool]:
         if isinstance(s, int) and isinstance(p, int) and isinstance(ok, bool):
             checks[(s, p)] = ok
     return checks
+
+
+def _unsupported_passages(checks: Sequence[CitationCheck]) -> list[str]:
+    """Ids of cited passages the verifier rejected every time and never accepted."""
+    accepted = {c.chunk_id for c in checks if c.supported is True}
+    rejected = [c.chunk_id for c in checks if c.supported is False]
+    return [cid for cid in dict.fromkeys(rejected) if cid not in accepted]
+
+
+def _without_citations(
+    answer: Answer, contexts: Sequence[Chunk], checks: Sequence[CitationCheck]
+) -> Answer:
+    """``answer`` with every citation its ``checks`` rejected removed.
+
+    ``checks`` must come from verifying ``answer``: one per statement and cited passage,
+    in order, as :meth:`Agent._verify` lists them.
+    """
+    statements = split_statements(answer.text, len(contexts))
+    pairs = [(i, p) for i, (_, ps) in enumerate(statements, start=1) for p in ps]
+    if [p for _, p in pairs] != [c.passage for c in checks]:
+        raise ValueError("checks do not belong to this answer")
+    rejected: dict[int, set[int]] = {}
+    for (i, p), check in zip(pairs, checks, strict=True):
+        if check.supported is False:
+            rejected.setdefault(i, set()).add(p)
+    text = drop_citations(answer.text, len(contexts), rejected)
+    valid, invalid = parse_citations(text, len(contexts))
+    return answer.model_copy(
+        update={
+            "text": text,
+            "cited_ids": [contexts[p - 1].id for p in valid],
+            "invalid_citations": invalid,
+        }
+    )
 
 
 def _step_from_reply(kind: StepKind, round_: int, reply: ChatReply, **data: Any) -> TraceStep:
@@ -304,7 +411,57 @@ class Agent:
             )
         )
         checks = self._verify(answer, contexts, trace) if cfg.verify else []
-        return AgentResult(answer=answer, trace=trace, citation_checks=checks)
+        if cfg.on_unsupported == "report" or not any(c.supported is False for c in checks):
+            return AgentResult(answer=answer, trace=trace, citation_checks=checks)
+        return self._repair(question, answer, contexts, checks, pool, trace)
+
+    def _repair(
+        self,
+        question: str,
+        answer: Answer,
+        contexts: Sequence[Chunk],
+        checks: list[CitationCheck],
+        pool: EvidencePool,
+        trace: AgentTrace,
+    ) -> AgentResult:
+        """Drop rejected citations, or re-answer without passages that support nothing."""
+        draft, removed = answer, []
+        if self.config.on_unsupported == "reanswer":
+            removed = _unsupported_passages(checks)
+        if removed:
+            # Free slots are filled from the pool, so the generator sees as many passages.
+            pool_top = pool.top(self.config.max_contexts + len(removed))
+            contexts = [c for c in pool_top if c.id not in removed][: self.config.max_contexts]
+            answer = self.generator.generate(question, contexts)
+            trace.add(
+                TraceStep(
+                    kind="answer",
+                    round=0,
+                    data={"text": answer.text, "context_ids": answer.context_ids, "repair": True},
+                    latency_s=answer.latency_s,
+                    prompt_tokens=answer.prompt_tokens or 0,
+                    completion_tokens=answer.completion_tokens or 0,
+                )
+            )
+            checks = self._verify(answer, contexts, trace)
+        dropped = [c for c in checks if c.supported is False]
+        if dropped:
+            answer = _without_citations(answer, contexts, checks)
+        trace.add(
+            TraceStep(
+                kind="repair",
+                round=0,
+                data={
+                    "mode": self.config.on_unsupported,
+                    "removed_ids": removed,
+                    "dropped": [[c.statement, c.passage] for c in dropped],
+                    "text": answer.text,
+                },
+            )
+        )
+        return AgentResult(
+            answer=answer, trace=trace, citation_checks=checks, draft=draft, dropped=dropped
+        )
 
     def _decompose(self, question: str, trace: AgentTrace, first: str) -> list[str]:
         prompt = _render(

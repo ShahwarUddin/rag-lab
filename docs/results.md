@@ -130,7 +130,8 @@ most 0.006.
   default for chunked runs.
 - **Smaller chunks hurt BM25 and erase the FiQA fusion gain.** At 128 tokens, BM25 falls to
   0.216 on FiQA and the tuned hybrid's lead over e5 shrinks from +0.020 to +0.003 (p = 0.60).
-  The fusion weights were tuned on whole documents and may need re-tuning for short chunks.
+  The fusion weights were tuned on whole documents, but re-tuning them on 128-token chunks
+  does not restore the gain (see "Re-tuning fusion on 128-token chunks" below).
   bge-m3 benefits on SciFact (0.676) but not on FiQA.
 
 **Defaults for M2:** recursive chunks of 256 tokens with the title prepended. Retrieve with
@@ -168,6 +169,42 @@ swept with `-c bm25 -c <dense> --rrf-k 10 --rrf-k 60`.
 moves one weight by 0.1 on a flat optimum and changes nothing measurable on test, so the M2
 defaults stay as they are. The 128-token question above (where the FiQA fusion gain vanished)
 remains open. The exact chunk-level sweep is now available for it.
+
+### Re-tuning fusion on 128-token chunks (2026-12-24)
+
+**Question.** At 128 tokens the FiQA fusion gain over e5 fell from +0.020 to +0.003. Is that
+just a matter of weights tuned for whole documents?
+
+**Setup.** Recursive chunks of 128 tokens (overlap 32, title prepended), as in the ablation
+above. Weights swept with the chunk-level sweep on FiQA dev / SciFact train
+(`configs/retrieval_{fiqa_dev,scifact_train}_chunked_128.yaml`, `-c bm25 -c <dense>
+--rrf-k 10 --rrf-k 60`), then evaluated once on test (`configs/retrieval_{fiqa,scifact}_chunked_128.yaml`).
+
+| pair | whole-document weights (BM25, `rrf_k`) | 128-token tuned weights | dev/train nDCG@10 |
+|---|---|---|---:|
+| FiQA BM25 + bge-m3 | 0.1, 10 | 0.1, 10 | 0.408 |
+| FiQA BM25 + e5-large-v2 | 0.5, 10 | **0.2**, 10 | 0.451 (0.443 at 0.5; e5 alone 0.442) |
+| SciFact BM25 + bge-m3 | 0.8, 10 | 0.8, 10 | 0.735 |
+| SciFact BM25 + e5-large-v2 | 0.4, 10 | **0.3**, 10 | 0.761 (0.760 at 0.4; e5 alone 0.753) |
+
+**Test** (nDCG@10, 128-token chunks; paired tests over all test queries):
+
+| | FiQA | SciFact |
+|---|---:|---:|
+| e5-large-v2 alone | 0.420 | 0.724 |
+| BM25 + e5, whole-document weights | 0.422 | 0.732 |
+| BM25 + e5, 128-token weights | 0.424 | 0.736 |
+| 128-token weights vs e5 alone | +0.004 [-0.002, +0.009], p = 0.17 | +0.013 [+0.001, +0.024], p = 0.027 |
+| 128-token weights vs whole-document weights | +0.001 [-0.005, +0.008], p = 0.71 | +0.004 [-0.004, +0.012], p = 0.31 |
+| for reference: BM25 + e5 on 256-token chunks | 0.440 | 0.737 |
+
+**Finding.** Re-tuning does not bring back the FiQA fusion gain. The dev optimum moves to a
+smaller BM25 weight (0.2), and on test the hybrid then just about matches e5 alone. So the gain
+disappears because BM25 gets weaker on short chunks (0.232 -> 0.216 on FiQA test), not because
+the weights are wrong. On SciFact the re-tuned hybrid is marginally better than e5 alone, but
+no better than the whole-document weights. Both hybrids at 128 tokens stay below the 256-token
+hybrid, so 256-token chunks remain the default and the 128-token weights are kept in the
+configs only for reference.
 
 ## Cross-encoder reranking (2026-12-15)
 
@@ -473,6 +510,46 @@ Highlights: every dense or hybrid pipeline beats it on relevance (32B +0.09 to +
 - The 32B is also the judge, so its lead on relevance (answered) could include
   self-preference; the Groq cross-check above found the two judges close on relevance.
 
+## Unloaded latency of the end-to-end grids (2026-12-24)
+
+**Setup.** The pipelines of `configs/rag_scifact_e2e.yaml` and `configs/rag_fiqa_e2e.yaml` on
+the first 30 queries of each, one query at a time, with no judge and no answer cache. Both vLLM
+servers were up on one GPU (Qwen2.5-32B-AWQ at 0.45, Qwen2.5-7B at 0.25 of its memory), but only
+one request was in flight at any moment. Generation is the duration of the successful request,
+as recorded by the generator. Retrieval was timed separately, one search per query after a
+warm-up, with document embeddings cached and the query embedded per search. Medians, in
+seconds (scratch script `runs/grid_latency.py`).
+
+| pipeline | SciFact generation (p90) | SciFact total | FiQA generation (p90) | FiQA total |
+|---|---:|---:|---:|---:|
+| bm25 -> 32b | 1.41 (2.17) | 1.41 | 0.87 (2.92) | 0.87 |
+| bm25 -> 7b | 0.91 (1.63) | 0.91 | 1.04 (1.40) | 1.04 |
+| e5 -> 32b | 1.25 (2.09) | 1.26 | 1.82 (3.03) | 1.83 |
+| e5 -> 7b | 1.08 (1.92) | 1.08 | 1.17 (1.45) | 1.18 |
+| hybrid -> 32b | 1.20 (2.16) | 1.20 | 1.81 (2.49) | 1.82 |
+| hybrid -> 7b | 0.97 (1.71) | 0.97 | 1.18 (1.54) | 1.19 |
+| bm25+rerank -> 32b | 1.46 (2.10) | 1.69 | | |
+| bm25+rerank -> 7b | 1.03 (1.99) | 1.27 | | |
+| e5+rerank -> 32b | 1.21 (2.00) | 1.45 | 2.08 (2.89) | 2.31 |
+| e5+rerank -> 7b | 1.01 (1.62) | 1.25 | 1.37 (1.62) | 1.58 |
+| hybrid+rerank -> 32b | 1.09 (1.84) | 1.33 | | |
+| hybrid+rerank -> 7b | 0.96 (1.67) | 1.20 | | |
+
+### Findings
+
+- **Unloaded, every pipeline answers in about 1-2 s.** The 8-14 s of the 32B in the benchmark
+  tables above was queueing behind 16 concurrent queries and the judge, not model speed.
+- **The 7B is only modestly faster.** Its median is 1.1-1.6x lower than the 32B's on the same
+  retriever, even though it writes longer answers (80-95 completion tokens on average against
+  54-63 on SciFact). The 32B's p90 is clearly worse (1.8-3.0 s against 1.4-2.0 s). The exception is
+  FiQA with BM25, where the 32B abstains on half of the questions; its fixed one-line
+  abstention brings the median down to 0.87 s.
+- **Retrieval is negligible except for the reranker.** BM25, e5 and the hybrid each take at
+  most 0.01 s per query. The cross-encoder rescoring 100 chunks adds 0.19-0.24 s, which is 8-20%
+  of an answer's total time.
+- Abstention rates on these 30-query subsets (SciFact 33-47%, FiQA 7-50%) follow the full
+  runs: on FiQA the 7B answers far more often than the 32B.
+
 ## Faithfulness judge prompt v2 (2026-12-19)
 
 Judges using faithfulness prompt `v1` treat a claim that the answer *refutes* as one of the
@@ -534,3 +611,215 @@ fully faithful and the agreement with the hand label:
 
 Judge prompt `v2` is opt-in (`prompt_version: v2`). `v1` stays the default until this is
 reviewed.
+
+## A stronger or multi-sample judge? (2026-12-25)
+
+The previous section left one question open: can any judge rank the two generators on
+faithfulness? By hand, Qwen2.5-32B is fully faithful on 82% of its 50 labelled answers and the
+7B on 66%. I scored the same 100 hand-labelled SciFact answers (60 dev, 40 test) with several
+judge variants. All but the last used the local Qwen2.5-32B judge:
+
+- **Sampling.** Faithfulness prompt `v2`, 7 samples at temperature 0.8. An answer counts as
+  fully faithful when at least *m* of the 7 samples say so; *m* was chosen on dev.
+- **A "check" field.** Before each stance, the judge writes one or two sentences comparing the
+  statement with the passages, with a list of typical errors (other population, correlation
+  read as cause, hypothesis read as finding, detail no passage mentions).
+- **A "quote" field.** For each statement, the judge copies the passage words that state it.
+  Optionally, a support or contradict stance counts only if the quote really occurs in the
+  passages.
+- **A stronger model.** gpt-oss-120b on Groq with `reasoning_effort=high`, on the 40 test
+  answers. The run stopped after 24 answers: Groq's rate limits allow about one such request
+  per minute, and requests began to fail. Six of the 24 replies were empty or invalid JSON.
+
+| judge | agreement, dev (60) | agreement, test (40) | unfaithful caught (of 26) | faithful flagged (of 74) | fully faithful, 32B / 7B |
+|---|---:|---:|---:|---:|---:|
+| hand labels | 1.00 | 1.00 | 26 | 0 | 0.82 / 0.66 |
+| `v2`, greedy | 0.77 | 0.75 | 8 | 6 | 0.88 / 0.84 |
+| `v2`, 7 samples, at least 5 agree | 0.72 | 0.75 | 8 | 9 | 0.86 / 0.80 |
+| `v2`, 7 samples, all 7 agree | 0.68 | 0.72 | 8 | 12 | 0.82 / 0.78 |
+| "check" field, greedy | 0.67 | 0.75 | 3 | 7 | 0.92 / 0.88 |
+| "quote" field, greedy | 0.73 | 0.62 | 12 | 17 | 0.74 / 0.68 |
+| "quote" field, quotes verified | 0.65 | 0.47 | 15 | 31 | 0.54 / 0.54 |
+| "quote" field, 7 samples, at least 4 agree | 0.68 | 0.47 | 18 | 32 | 0.54 / 0.46 |
+
+On the 24 test answers that gpt-oss-120b (reasoning high) judged, it agrees with the hand label
+on 16, against 18 for the greedy `v2` 32B judge on the same answers. It catches 1 of the 5
+unfaithful answers there; the 32B judge catches 2.
+
+### Findings
+
+- **No variant ranks the generators.** Every judge puts the two generators within 0.08 of
+  each other, while the hand labels separate them by 0.16. On the 40 held-out answers, every
+  variant rates the 7B at least as high as the 32B; by hand the 32B is ahead there by 0.10.
+- **The judge misses most unfaithful answers.** Greedy `v2` catches 8 of 26, and sampling
+  does not catch a single extra one. Of the 18 that greedy `v2`, the "check" variant and
+  sampled `v2` all miss, 8 are clear errors and 10 are borderline:
+  - misreadings of a passage (a confidence interval that includes 1 read as an association;
+    an activator-inhibitor pair read as its denial);
+  - facts from outside knowledge;
+  - a passage on one topic presented as evidence for another.
+  These are the errors that require reading the passage closely, and the 32B judge reads them
+  the way the generator did.
+- **Strictness only trades one error for another.** The quote prompt and its sampled
+  version catch more unfaithful answers (12-18), but they also flag 17-32 faithful ones, and
+  test agreement drops to 0.47-0.62. Verifying the quotes makes it worse: the judge often
+  paraphrases or joins quotes with "...", so correct support gets rejected.
+- **Asking for reasoning makes the judge more lenient.** The "check" field catches only 3
+  unfaithful answers: the judge talks itself into support.
+- **Sampling adds no signal.** As a score, the share of samples that call an answer fully
+  faithful separates faithful from unfaithful answers barely better than chance: AUC 0.58 for
+  `v2` and 0.64 for the quote prompt, on all 100 answers.
+- **Decision.** Generator faithfulness stays out of the reports. Judge prompt `v2` stays the
+  recommended prompt for SciFact; none of the variants beats it on held-out agreement. A judge
+  that could rank these generators would need to be clearly stronger than the generators
+  themselves, and Groq's daily limits do not allow running such a judge over a full grid.
+
+Scripts: `runs/judge_multi.py` (conditions and cached replies), `runs/judge_multi_report.py`,
+`runs/judge_multi_misses.py`, `runs/judge_groq_partial.py`.
+
+## Agentic vs plain pipeline with the tuned retrievers (2026-12-22)
+
+The agent (`docs/agent.md`) now runs inside `rag-lab run`: a pipeline with an `agent:`
+section runs the loop over its retriever. Its answers are judged against the passages the
+agent answered from, and whole agent runs are cached. The first comparison
+(2026-12-21) used BM25. This one uses the two tuned retrievers:
+- **hybrid**: BM25 + e5-large-v2, with RRF weights tuned on dev/train.
+- **fused**: that hybrid reranked by bge-reranker-v2-m3, then fused with its first-stage
+  order, also tuned on dev/train.
+
+Setup:
+- 100 test queries per dataset, 256-token chunks, top 5 passages per answer.
+- Qwen2.5-32B-Instruct-AWQ on local vLLM writes the answers (answer prompt `v2`), plans the
+  agent's searches and judges (judge prompt `v2`).
+- Agent defaults: up to 3 sub-queries, 3 rounds and 5 hits per search, with citation checks.
+- Configs: `configs/rag_scifact_agent.yaml` and `configs/rag_fiqa_agent.yaml`.
+
+Paired tests use plain hybrid as the baseline. The tables show the 100-query runs; the
+latency columns come from a separate unloaded run (below).
+
+| dataset | pipeline | nDCG@5 | answered | relevance | faithfulness | LLM calls | tokens | unloaded latency s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| SciFact | bm25 | 0.716 | 59% | 0.545* | 0.929 | 1.0 | 1854 | 1.40 |
+| SciFact | hybrid | 0.767 | 66% | 0.610 | 0.898 | 1.0 | 1760 | 1.37 |
+| SciFact | hybrid, agent | 0.753 | 66% | 0.603 | 0.923 | 3.9 | 4620 | 4.09 |
+| SciFact | fused | 0.797 | 64% | 0.580 | 0.933 | 1.0 | 1848 | 1.44 |
+| SciFact | fused, agent | 0.780 | 67% | 0.608 | 0.889 | 3.9 | 4778 | 5.25 |
+| FiQA | bm25 | 0.208 | 57% | 0.415* | 0.946 | 1.0 | 1463 | 1.45 |
+| FiQA | hybrid | 0.415 | 66% | 0.510 | 0.985 | 1.0 | 1066 | 1.50 |
+| FiQA | hybrid, agent | 0.384 | 68% | 0.517 | 0.967 | 3.9 | 3103 | 4.15 |
+| FiQA | fused | 0.432 | 68% | 0.525 | 0.980 | 1.0 | 1224 | 1.51 |
+| FiQA | fused, agent | 0.400 | 67% | 0.520 | 0.974 | 3.9 | 3514 | 5.20 |
+
+\* significantly below plain hybrid (p < 0.05). How to read the columns:
+- **nDCG@5** is computed on the passages the answer was given. For the agent, these are the
+  top 5 of its evidence pool.
+- **faithfulness** is a mean over answered questions only, so the pipelines are compared on
+  slightly different sets.
+- **LLM calls and tokens** are per query and exclude the judge.
+
+Latency is measured in a separate unloaded run: 30 queries, one at a time, no caches, no
+judge (`runs/agent_latency.py`). The 100-query runs used 16 concurrent workers, and some plain
+answers came from caches written under load, so their latencies are not comparable. In those
+runs the agent's 25-41 s per SciFact query mostly measures queueing.
+
+### Findings
+
+- **The agent does not improve any answer metric with the tuned retrievers.**
+  - Against plain hybrid, the agent changes the answer rate by -0.01 to +0.02 and relevance
+    by -0.007 to +0.015. All p-values are above 0.65.
+  - Faithfulness differs by at most 0.022 (agent on hybrid, FiQA, p = 0.08).
+  - This repeats the BM25 result of 2026-12-21. The retrievers are better now, but the
+    agent still adds nothing measurable.
+- **It costs about 2.6-2.9x the tokens and 2.8-3.6x the unloaded latency.** That is about
+  3.9 model calls and 4.4-4.7 searches per query. With the fused retriever, each search also
+  runs the cross-encoder, which is why its agent is the slowest.
+- **The agent's evidence pool ranks worse than the tuned retriever alone.** nDCG@5 of the
+  answer passages falls by 0.014-0.017 on SciFact and by 0.031-0.032 on FiQA. The pool fuses
+  the searches with plain, unweighted RRF (`rrf_k=10`, 5 hits each), so sub-query hits push
+  out lower-ranked hits of the tuned first search. Weighting the first search higher in the
+  pool's fusion, tuned on dev/train, should shrink this loss. Simply keeping the first
+  search's passages would not work: with 5 hits per search and 5 answer passages, that
+  makes the agent identical to the plain pipeline.
+- **More evidence rarely changes the outcome.**
+  - The agent answers from a different passage set for 64-65% of SciFact claims and 94-97%
+    of FiQA questions.
+  - Yet only 5 of 100 SciFact outcomes flip between answering and abstaining, in either
+    direction. On FiQA it is 9-16, which nets out to about zero.
+- **The stop decision still predicts abstention.**
+  - SciFact: when the agent judged the evidence sufficient (54 claims), the generator
+    abstained on 3-4. When the agent gave up (no new evidence or out of rounds, 46 claims),
+    it abstained on 29-31.
+  - FiQA: 15 of 77 against 17 of 23 (hybrid).
+  - The planner and the generator agree on what the passages lack. More searching does not
+    fill that gap, which again points at the answer prompt or the generator rather than
+    retrieval.
+- **Citation checks pass almost always.** The verifier finds 95-98% of checked citations
+  supported, and all 1,161 planning, decision and verification replies parsed.
+
+Plain fused retrieval is the best plain pipeline on nDCG (0.797 / 0.432). Its answer metrics
+are not significantly different from hybrid. Given these results, the agent is not worth its
+cost on these datasets in its current form.
+
+Runs: `runs/rag_scifact_agent-7e2d095946ea/` and `runs/rag_fiqa_agent-5dea430bd7e9/`
+(`results.md`, `answers.jsonl`, `traces.jsonl`). Unloaded latency:
+`runs/rag_*_agent_latency.md`.
+
+## SciFact abstentions: answer prompt v3 and a stronger generator (2026-12-23)
+
+About a third of SciFact claims end in "I don't know" with every retriever and both local
+generators. I tried two levers on 100 SciFact *train* claims; the test claims stay untouched.
+Setup: the tuned hybrid, top 5 chunks, judge prompts `v2`
+(`configs/rag_scifact_train_prompts.yaml`).
+
+**Where the abstentions happen.** With prompt `v2`, Qwen2.5-32B abstains on 43 of 100 claims:
+- 32 of the 85 claims with a relevant abstract among the passages;
+- 11 of the 15 without one.
+
+In 29 of those 32 the generator saw every chunk of the relevant abstract, so a missing
+chunk is not the cause. I read all 32:
+- Most abstracts do not settle the claim. The claim names a number, a population or a
+  mechanism the abstract never mentions (for example "90% of SIDS deaths happen before 6
+  months" against an abstract on SIDS risk factors).
+- A handful follow from the abstract with one step of inference or a synonym. For example,
+  cold-induced "alternative activation" of macrophages is the claim's "M2-like phenotype".
+  The model declined these because they are not stated in the claim's words.
+
+**Answer prompt `v3`** (opt-in) allows answers that follow directly from the passages or
+state the answer in other words. It also allows background knowledge for terms only:
+synonyms and standard definitions.
+
+| answer prompt | abstained | faithfulness | relevance | relevance (answered) |
+|---|---:|---:|---:|---:|
+| v2 | 43% | 0.904 | 0.525 | 0.912 |
+| v3 | 42% | 0.883 | 0.527 | 0.886 |
+
+Paired against `v2`: answered +0.01 (p = 1.0), relevance +0.002 (p = 1.0), faithfulness
++0.031 on the 58 claims both answer (p = 0.23). Four claims flip:
+- two new answers that hold up (a refutation from response durations, an ATF4 claim);
+- one new abstention on a claim the passages refute;
+- one "I don't know ... but none provide ..." answer, which the abstention detector counted
+  as answered (fixed on `main`; the table counts it as an abstention).
+
+The synonym case above still abstains under `v3`, with the reason "does not specify the
+M2-like phenotype". An earlier draft without the terminology rule gave the same rates.
+**The prompt is not the lever for Qwen2.5-32B; `v3` is not adopted.**
+
+**A stronger generator abstains just as often.** On the first 60 of these train claims
+(`configs/rag_scifact_train_generators.yaml`, answer prompt `v2`), gpt-oss-120b on Groq
+(`reasoning_effort=low`, 60 requests) abstains on 42% against 43% for Qwen2.5-32B
+(answered +0.017, p = 1.0; relevance +0.008, p = 0.92). The two models abstain on largely
+the same claims: they agree on 53 of 60 (both abstain on 22, Cohen's kappa 0.76).
+gpt-oss-120b cites a passage in only 91% of its answers.
+
+**Likely explanation: many of these claims cannot be settled from their abstract.** BEIR's
+SciFact keeps every claim of the original splits: the train qrels cover all 809 train claims
+and the test set has all 300. As far as I know, the original data labels a sizeable share of
+claims (roughly a third) "not enough info": the claim cites the document, but the abstract
+neither supports nor contradicts it. On those claims "I don't know" is the right answer. That
+would explain a stable one-third abstention rate across retrievers, prompts and generators.
+BEIR's qrels drop the labels, so this needs the original SciFact claim files to confirm
+(requested). Until then, a lower SciFact abstention rate should not count as an improvement.
+
+Raw runs: `runs/rag_scifact_train_prompts-5290f7269104/`,
+`runs/rag_scifact_train_generators-b5fe251a3dba/` (hand-read abstentions in
+`abstentions.txt`; scripts `runs/abstain_v3_dump.py`, `runs/abstain_chunks.py`).

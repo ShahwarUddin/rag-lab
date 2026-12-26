@@ -1,0 +1,11 @@
+{
+  "agent/prompts/decide_v1.txt": "2ae762036db7d695090f78af67a92c6fe4a4b156d27a71b811a815cf93ecf38f",
+  "agent/prompts/decompose_v1.txt": "5fb5e06230201447575582408e69f3e79a3573fd61894a585b35b3450ee2ca9c",
+  "agent/prompts/verify_v1.txt": "5584634e5b3c77e25c468748681aa326fc483488691fb457d7aac726adf98a77",
+  "eval/prompts/faithfulness_v1.txt": "31c1e60ce872da9e60db31848939ac3fa0c96fc19d9b02da0aeca726ccc1b7a9",
+  "eval/prompts/faithfulness_v2.txt": "c04e5f6c3ccb972784597606c1b4f93f6868a41ba8b3f2ba873eab55e8011333",
+  "eval/prompts/relevance_v1.txt": "d039cf8cebc3be6c7ace486e33ffa53e8d7b1422482fa06cf6351da9609393f6",
+  "eval/prompts/relevance_v2.txt": "d039cf8cebc3be6c7ace486e33ffa53e8d7b1422482fa06cf6351da9609393f6",
+  "generate/prompts/answer_v1.txt": "ec607885c91af48179f03f737481c3cbf05861069fbd414fa74c178c71174910",
+  "generate/prompts/answer_v2.txt": "15abc45715aa1bc091d56757e4775395521d6a56ea91c32b45594e054e48ccf1"
+}
