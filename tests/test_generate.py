@@ -36,6 +36,9 @@ def test_system_prompt_is_versioned() -> None:
     v2 = load_system_prompt("v2")
     assert ABSTAIN_TEXT in v2  # is_abstention still recognises v2 abstentions
     assert "contradict" in v2
+    v3 = load_system_prompt("v3")
+    assert ABSTAIN_TEXT in v3
+    assert "inferred" in v3 or "follows directly" in v3
     with pytest.raises(ValueError, match="unknown prompt version"):
         load_system_prompt("v999")
     with pytest.raises(ValueError, match="look like"):

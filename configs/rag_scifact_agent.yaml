@@ -1,0 +1,51 @@
+# Agent vs plain pipeline on 100 SciFact test claims with the tuned retrievers: the BM25 + e5
+# hybrid (weights tuned on train) and that hybrid reranked by bge-reranker-v2-m3 and fused with
+# its first-stage order (tuned on train). Qwen2.5-32B-Instruct-AWQ answers (prompt v2), plans
+# the agent's searches and judges with judge prompt v2. Plain BM25 is kept as the baseline of
+# earlier runs. Start the server first:
+#   vllm serve Qwen/Qwen2.5-32B-Instruct-AWQ --port 8001 --host 127.0.0.1 \
+#     --gpu-memory-utilization 0.45 --max-model-len 8192 --served-model-name qwen2.5-32b-awq
+name: rag_scifact_agent
+dataset:
+  name: scifact
+  split: test
+  limit: 100
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+top_k: 5
+workers: 16
+significance: {baseline: hybrid -> qwen2.5-32b}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: hybrid
+    components: [bm25, e5]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - {type: rerank, name: hybrid+rerank, component: hybrid, reranker: bge-reranker-v2-m3, params: {batch_size: 128}, candidates: 100}
+  - type: hybrid
+    name: hybrid+rerank+fused
+    components: [hybrid, hybrid+rerank]
+    weights: [1.0, 0.8]
+    rrf_k: 60
+    candidates: 200
+generators:
+  - name: qwen2.5-32b
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v2}
+pipelines:
+  - {retriever: bm25, generator: qwen2.5-32b}
+  - {retriever: hybrid, generator: qwen2.5-32b}
+  - {retriever: hybrid, generator: qwen2.5-32b, agent: {}}
+  - {retriever: hybrid+rerank+fused, generator: qwen2.5-32b}
+  - {retriever: hybrid+rerank+fused, generator: qwen2.5-32b, agent: {}}
+judge:
+  provider: vllm
+  model: qwen2.5-32b-awq
+  base_url: http://127.0.0.1:8001/v1
+  params: {prompt_version: v2}

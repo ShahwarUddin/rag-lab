@@ -14,6 +14,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from rag_lab.agent.loop import AgentConfig
 from rag_lab.eval.config import (
     ChunkerConfig,
     DatasetConfig,
@@ -58,15 +59,31 @@ class JudgeConfig(_Strict):
 
 
 class PipelineConfig(_Strict):
-    """One retriever feeding one generator."""
+    """One retriever feeding one generator, directly or through the agent loop.
+
+    With an ``agent`` section the pipeline runs :class:`rag_lab.agent.Agent` over the
+    retriever: ``chat`` names the generator whose model makes the planning and
+    citation-check calls (default: the pipeline's own generator).
+    """
 
     retriever: str
     generator: str
+    agent: AgentConfig | None = None
+    chat: str | None = None
+    label: str | None = Field(default=None, description="report name instead of the default")
 
     @property
     def name(self) -> str:
-        """``retriever -> generator``, as shown in reports."""
-        return f"{self.retriever} -> {self.generator}"
+        """``retriever -> generator`` (plus `` (agent)``), or ``label``, as shown in reports."""
+        if self.label is not None:
+            return self.label
+        base = f"{self.retriever} -> {self.generator}"
+        return f"{base} (agent)" if self.agent is not None else base
+
+    @property
+    def chat_generator(self) -> str:
+        """The generator whose model serves the agent's planning and checking calls."""
+        return self.chat or self.generator
 
 
 ANSWER_METRICS = ("faithfulness", "relevance", "answered")
@@ -123,6 +140,16 @@ class ExperimentConfig(_Strict):
                 raise ValueError(f"pipeline retriever {p.retriever!r} is not defined")
             if p.generator not in generators:
                 raise ValueError(f"pipeline generator {p.generator!r} is not defined")
+            if p.chat is not None and p.agent is None:
+                raise ValueError(f"pipeline {p.name!r} names a chat model but has no agent")
+            if p.chat is not None and p.chat not in generators:
+                raise ValueError(f"pipeline chat model {p.chat!r} is not a defined generator")
+            if p.agent is not None and p.agent.max_contexts != self.top_k:
+                # the answer and the retrieval metrics must see as many chunks as plain runs
+                raise ValueError(
+                    f"pipeline {p.name!r}: agent max_contexts {p.agent.max_contexts} "
+                    f"must equal top_k {self.top_k}"
+                )
         names = [p.name for p in self.resolved_pipelines]
         if len(set(names)) != len(names):
             raise ValueError("duplicate pipelines")

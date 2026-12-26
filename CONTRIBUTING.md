@@ -42,4 +42,5 @@ Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:
 - Each pipeline stage is a small protocol/ABC in `src/rag_lab/<stage>/base.py` with implementations beside it, registered by name so YAML configs can refer to them.
 - Type hints everywhere, docstrings on public classes and functions, no bare `except`.
 - Small modules, functions over frameworks, no global state.
+- Prompts live in `src/rag_lab/<stage>/prompts/<name>_<version>.txt`. Never edit a released prompt in place: answers and judgements are cached by prompt version, not text. Add a new version file and pin it in `tests/fixtures/prompt_sha256.json` (`tests/test_prompt_files.py` fails on any change to a pinned file).
 - Experiment outputs go under `runs/` (gitignored); copy a summary table into `README.md` only once it is final.
