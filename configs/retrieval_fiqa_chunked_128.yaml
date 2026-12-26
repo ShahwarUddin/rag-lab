@@ -1,0 +1,38 @@
+# BEIR FiQA test split on 128-token recursive chunks (overlap 32, title prepended).
+# Compare with retrieval_fiqa_chunked.yaml (256 tokens). The '-tuned' hybrids use the
+# whole-document fusion weights; '-128-tuned' uses the weight re-tuned on 128-token
+# chunks of the dev split (retrieval_fiqa_dev_chunked_128.yaml).
+name: retrieval_fiqa_chunked_128
+dataset:
+  name: fiqa
+  split: test
+chunker:
+  name: recursive
+  params: {size: 128, overlap: 32, unit: tokens}
+ks: [1, 5, 10, 100]
+candidates: 200
+cache_dir: runs/cache/embeddings
+significance: {baseline: e5-large-v2, metric: ndcg@10}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: bge-m3, embedder: bge-m3, params: {batch_size: 64}}
+  - {type: dense, name: e5-large-v2, embedder: e5-large-v2, params: {batch_size: 64}}
+  # whole-document fusion weights first, then the 128-token re-tuned one
+  - type: hybrid
+    name: bm25+bge-m3-tuned
+    components: [bm25, bge-m3]
+    weights: [0.1, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: hybrid
+    name: bm25+e5-large-v2-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.5, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - type: hybrid
+    name: bm25+e5-large-v2-128-tuned
+    components: [bm25, e5-large-v2]
+    weights: [0.2, 1.0]
+    rrf_k: 10
+    candidates: 200
