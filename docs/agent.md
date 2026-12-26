@@ -10,7 +10,8 @@ answer, the citation checks and an `AgentTrace` of every step:
    template such as SciFact's "supported or refuted?") is always searched first.
 2. **retrieve**: each query fetches `k` hits. Every hit joins one evidence pool ranked by
    reciprocal rank fusion (`rrf_k=10`) over all searches so far, so passages that several
-   queries find rise to the top.
+   queries find rise to the top. `first_search_weight` (default 1.0) multiplies the first
+   search's contribution; see "Weighting the first search" below.
 3. **decide**: the model reads the top `max_contexts` passages and replies
    `{"sufficient", "missing", "query"}`. The loop stops when the evidence suffices, after
    `max_rounds` rounds, when a search adds no new passage, or when the model repeats a query
@@ -157,3 +158,80 @@ Findings:
 
 Raw records, traces and the reviewed pairs: `runs/2026-12-23-citation-repair/` (scripts
 `runs/citation_repair.py`, `runs/citation_repair_report.py`).
+
+## Weighting the first search (2026-12-25)
+
+The agent benchmark showed that the pool's unweighted fusion ranks the answer passages below
+the tuned retriever on its own (nDCG@5 -0.015 on SciFact, -0.03 on FiQA). The sub-queries'
+hits push some of the first search's hits out of the top five. `first_search_weight` scales the
+first search's RRF term. I tuned it on new agent traces:
+
+- **Setup.** 100 SciFact train claims and 100 FiQA dev questions; the tuned hybrid and the
+  fused reranked hybrid of the agent benchmark; default agent with Qwen2.5-32B, no citation
+  check (`runs/pool_traces.py`).
+- **Offline re-fusion.** `runs/pool_sweep.py` re-fuses every trace's searches with each weight.
+  At weight 1 it reproduces the passages the agent answered from on all 400 traces (train/dev
+  and the benchmark's test traces). This is an approximation: later searches were chosen after
+  the model saw the weight-1 pool, and a re-run could pick other queries.
+- **Weights compared.** 1 to 6. "First only" means the first search alone, which is the plain
+  pipeline's top 5. With `k=5` and `rrf_k=10`, a weight above 15n/11 gives "first only" when
+  there are n further searches. The default agent makes at most five (three sub-queries plus
+  one per later round), so any weight above 6.8 does.
+
+nDCG@5 of the answer passages (p: paired randomization test against weight 1):
+
+| split | retriever | w=1 | w=2 | w=3 | w=6 | first only | first only vs w=1 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| SciFact train | hybrid | 0.712 | 0.717 | 0.723 | 0.740 | 0.745 | +0.033 (p = 0.008) |
+| SciFact train | hybrid+rerank+fused | 0.744 | 0.748 | 0.748 | 0.741 | 0.761 | +0.017 (p = 0.23) |
+| FiQA dev | hybrid | 0.382 | 0.389 | 0.392 | 0.406 | 0.406 | +0.024 (p = 0.22) |
+| FiQA dev | hybrid+rerank+fused | 0.433 | 0.452 | 0.444 | 0.452 | 0.450 | +0.017 (p = 0.40) |
+| SciFact test | hybrid | 0.753 | 0.760 | 0.757 | 0.758 | 0.767 | +0.015 (p = 0.25) |
+| SciFact test | hybrid+rerank+fused | 0.780 | 0.788 | 0.793 | 0.794 | 0.797 | +0.016 (p = 0.21) |
+| FiQA test | hybrid | 0.384 | 0.410 | 0.412 | 0.406 | 0.415 | +0.030 (p = 0.08) |
+| FiQA test | hybrid+rerank+fused | 0.400 | 0.426 | 0.429 | 0.437 | 0.432 | +0.032 (p = 0.05) |
+
+### Findings
+
+- **No intermediate weight beats plain retrieval.** On the tuning splits, nDCG@5 rises with the
+  weight, roughly monotonically, up to the first search alone. The one exception is FiQA dev
+  with the fused retriever: weights 2 and 6 beat "first only" by 0.002, which is noise. The
+  test traces show the same.
+- **The sub-queries add recall but not ranking.** At weights 2-3, recall@5 is sometimes higher
+  than with the first search alone: 0.875 vs 0.855 on SciFact train (fused), 0.440 vs 0.424 on
+  FiQA test (hybrid). But the extra relevant passages come in below the ones they push out,
+  so nDCG@5 does not gain.
+- **The tuned weight turns the agent into the plain pipeline.** The best setting is any weight
+  above 6.8 (for example 8). With the default loop, the answer passages are then exactly those
+  of the plain pipeline. The decide step also sees those passages in every round, so follow-up
+  searches never reach the model either. What remains is plain retrieval plus planning calls.
+  So the default stays 1.0. That also keeps earlier agent runs and caches reproducible.
+- **This explains the flat agent-vs-plain result.** When the agent's pool replaces passages,
+  it cannot beat the tuned retriever. With the default weight it answers from slightly worse
+  passages than the plain pipeline. The extra searches can only help as additional passages:
+  the plain top 5 kept in place (large weight) plus the best new hits, with a larger
+  `max_contexts`. But retrieving deeper is just as good (below).
+
+### Extending instead of replacing
+
+`runs/pool_extend.py` compares two lists of the same length, on the same tuning traces:
+
+- **plain:** the retriever's top 8 (or 10);
+- **agent:** the plain top 5 followed by the 3 (or 5) best new passages from the sub-queries.
+
+The first search of every trace matched the plain top 5.
+
+| split | retriever | recall@8 plain / agent | recall@10 plain / agent |
+|---|---|---:|---:|
+| SciFact train | hybrid | 0.855 / 0.845 | 0.865 / 0.870 |
+| SciFact train | hybrid+rerank+fused | 0.885 / 0.875 | 0.885 / 0.875 |
+| FiQA dev | hybrid | 0.493 / 0.475 | 0.515 / 0.485 |
+| FiQA dev | hybrid+rerank+fused | 0.535 / 0.537 | 0.564 / 0.553 |
+
+None of the differences is significant (all p > 0.15). nDCG and the share of questions with
+any relevant document behave the same way. **The sub-queries find no better extra evidence
+than asking the tuned retriever for more passages.** On these datasets the agent's searching
+does not pay for its 2.6-2.9x tokens through better evidence. Any gain would have to come from
+the decide/verify steps, and the benchmark found none in the answer metrics.
+
+Traces: `runs/pool/`; sweep tables: `uv run python runs/pool_sweep.py <dataset> <split> <traces>`.

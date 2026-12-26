@@ -84,6 +84,11 @@ class AgentConfig(BaseModel):
     k: int = Field(default=5, ge=1, description="Hits per search")
     max_contexts: int = Field(default=5, ge=1, description="Passages shown to decide and answer")
     rrf_k: int = Field(default=10, ge=1, description="Reciprocal rank fusion constant")
+    first_search_weight: float = Field(
+        default=1.0,
+        ge=1.0,
+        description="RRF weight of the first search (the question or raw query) in the pool",
+    )
     verify: bool = True
     prompt_version: str = "v1"
     max_context_chars: int | None = Field(default=2000, ge=1)
@@ -137,8 +142,10 @@ class EvidencePool:
         """Number of distinct passages."""
         return len(self._chunks)
 
-    def add(self, hits: Sequence[RetrievedChunk]) -> list[str]:
-        """Fuse one search's ``hits`` into the pool; return the ids that were new."""
+    def add(self, hits: Sequence[RetrievedChunk], weight: float = 1.0) -> list[str]:
+        """Fuse one search's ``hits`` with RRF ``weight``; return the ids that were new."""
+        if weight <= 0:
+            raise ValueError("weight must be > 0")
         new = []
         for hit in hits:
             cid = hit.chunk.id
@@ -146,7 +153,7 @@ class EvidencePool:
                 self._chunks[cid] = hit.chunk
                 self._scores[cid] = 0.0
                 new.append(cid)
-            self._scores[cid] += 1.0 / (self.rrf_k + hit.rank)
+            self._scores[cid] += weight / (self.rrf_k + hit.rank)
         return new
 
     def top(self, n: int) -> list[Chunk]:
@@ -378,7 +385,8 @@ class Agent:
         for round_ in range(1, cfg.max_rounds + 1):
             new_ids = []
             for query in pending:
-                new_ids += self._search(query, round_, pool, trace)
+                weight = cfg.first_search_weight if not searched else 1.0
+                new_ids += self._search(query, round_, pool, trace, weight)
                 searched.append(query)
             if not new_ids:
                 stop = "no_new_evidence"
@@ -479,16 +487,23 @@ class Agent:
         step.data["queries"] = queries
         return queries
 
-    def _search(self, query: str, round_: int, pool: EvidencePool, trace: AgentTrace) -> list[str]:
+    def _search(
+        self, query: str, round_: int, pool: EvidencePool, trace: AgentTrace, weight: float = 1.0
+    ) -> list[str]:
         start = time.perf_counter()
         hits = self.retriever.search(query, k=self.config.k)
         latency = time.perf_counter() - start
-        new = pool.add(hits)
+        new = pool.add(hits, weight)
         trace.add(
             TraceStep(
                 kind="retrieve",
                 round=round_,
-                data={"query": query, "hit_ids": [h.chunk.id for h in hits], "new_ids": new},
+                data={
+                    "query": query,
+                    "hit_ids": [h.chunk.id for h in hits],
+                    "new_ids": new,
+                    "weight": weight,
+                },
                 latency_s=latency,
             )
         )
