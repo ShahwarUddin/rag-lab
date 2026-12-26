@@ -1,0 +1,49 @@
+# Agent vs plain pipeline on 100 FiQA test questions with the tuned retrievers: the BM25 + e5
+# hybrid (weights tuned on dev) and that hybrid reranked by bge-reranker-v2-m3 and fused with
+# its first-stage order (tuned on dev). Qwen2.5-32B-Instruct-AWQ answers (prompt v2), plans
+# the agent's searches and judges with judge prompt v2 (not validated by hand labels on FiQA).
+# Start the server as in rag_scifact_agent.yaml.
+name: rag_fiqa_agent
+dataset:
+  name: fiqa
+  split: test
+  limit: 100
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+top_k: 5
+workers: 16
+significance: {baseline: hybrid -> qwen2.5-32b}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: hybrid
+    components: [bm25, e5]
+    weights: [0.5, 1.0]
+    rrf_k: 10
+    candidates: 200
+  - {type: rerank, name: hybrid+rerank, component: hybrid, reranker: bge-reranker-v2-m3, params: {batch_size: 128}, candidates: 100}
+  - type: hybrid
+    name: hybrid+rerank+fused
+    components: [hybrid, hybrid+rerank]
+    weights: [1.0, 1.0]
+    rrf_k: 10
+    candidates: 200
+generators:
+  - name: qwen2.5-32b
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v2}
+pipelines:
+  - {retriever: bm25, generator: qwen2.5-32b}
+  - {retriever: hybrid, generator: qwen2.5-32b}
+  - {retriever: hybrid, generator: qwen2.5-32b, agent: {}}
+  - {retriever: hybrid+rerank+fused, generator: qwen2.5-32b}
+  - {retriever: hybrid+rerank+fused, generator: qwen2.5-32b, agent: {}}
+judge:
+  provider: vllm
+  model: qwen2.5-32b-awq
+  base_url: http://127.0.0.1:8001/v1
+  params: {prompt_version: v2}

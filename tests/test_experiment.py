@@ -8,6 +8,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from rag_lab.agent import ChatReply
 from rag_lab.env import MissingAPIKeyError
 from rag_lab.eval.answers import Judgement
 from rag_lab.experiment import ExperimentConfig, GeneratorConfig, JudgeConfig, run_experiment
@@ -377,3 +378,129 @@ def test_run_experiment_reports_answer_significance(tmp_path: Path) -> None:
     assert report.comparisons[0].queries == 4  # faithfulness: abstentions have none
     assert "Paired tests against `bm25 -> fake`" in report.to_markdown()
     assert len(report.to_json()["significance"]) == 3
+
+
+# --- agent pipelines ------------------------------------------------------------
+
+
+class RuleChat:
+    """Plans one extra search and finds every checked citation supported."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self._lock = threading.Lock()
+
+    @property
+    def name(self) -> str:
+        return "fake/chat"
+
+    def complete(self, messages: list[dict[str, str]]) -> ChatReply:
+        with self._lock:
+            self.calls += 1
+        prompt = messages[-1]["content"]
+        if prompt.startswith("Break the question"):
+            reply: dict[str, Any] = {"queries": ["energy in cells"]}
+        elif prompt.startswith("Check the citations"):
+            reply = {"checks": [{"statement": 1, "passage": 1, "supported": True}]}
+        else:
+            reply = {"sufficient": True}
+        return ChatReply(text=json.dumps(reply), prompt_tokens=10, completion_tokens=2)
+
+
+AGENT_PIPELINES = [
+    {"retriever": "bm25", "generator": "fake"},
+    {"retriever": "bm25", "generator": "fake", "agent": {"max_rounds": 1, "max_contexts": 2}},
+]
+
+
+def test_agent_pipeline_config(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, pipelines=AGENT_PIPELINES)
+    assert [p.name for p in cfg.resolved_pipelines] == ["bm25 -> fake", "bm25 -> fake (agent)"]
+    assert cfg.resolved_pipelines[1].chat_generator == "fake"
+    labelled = {**AGENT_PIPELINES[1], "label": "agentic"}
+    assert _config(tmp_path, pipelines=[labelled]).resolved_pipelines[0].name == "agentic"
+    assert cfg.config_hash() != _config(tmp_path).config_hash()
+    bad: list[tuple[dict[str, Any], str]] = [
+        ({"retriever": "bm25", "generator": "fake", "chat": "fake"}, "has no agent"),
+        ({**AGENT_PIPELINES[1], "chat": "nope"}, "not a defined generator"),
+        ({"retriever": "bm25", "generator": "fake", "agent": {}}, "must equal top_k"),
+        ({**AGENT_PIPELINES[1], "agent": {"max_contexts": 2, "bogus": 1}}, "bogus"),
+    ]
+    for pipe, match in bad:
+        with pytest.raises(ValidationError, match=match):
+            _config(tmp_path, pipelines=[pipe])
+
+
+def test_agent_pipeline_runs_judged_cached_and_traced(tmp_path: Path) -> None:
+    cfg = _config(
+        tmp_path,
+        pipelines=AGENT_PIPELINES,
+        judge={"model": "j"},
+        workers=2,
+        significance={"baseline": "bm25 -> fake", "resamples": 50},
+    )
+    gen, judge, chat = FakeGenerator(), FakeJudge(), RuleChat()
+    report = run_experiment(
+        cfg, lambda spec: gen, lambda spec: judge, log=lambda msg: None, chat_factory=lambda s: chat
+    )
+    plain, agent = report.summaries
+    assert plain.agent is None
+    assert plain.cost["mean_llm_calls"] == 1.0
+    assert plain.cost["mean_tokens"] == 15.0
+    assert plain.cost["mean_latency_s"] == pytest.approx(0.5)
+    # decompose + answer + verify; the abstained plants answer is not verified
+    assert agent.cost["mean_llm_calls"] == pytest.approx((3 * 4 + 2) / 5)
+    assert agent.cost["mean_searches"] == 2.0
+    assert chat.calls == 5 + 4
+    assert all(r.judgement is not None for r in report.records)
+    # an agent answer from the same passages as the plain one reuses its judgement
+    assert 5 < judge.calls <= 10
+    assert agent.agent is not None
+    assert agent.agent["stop_reasons"] == {"max_rounds": 5}
+    assert agent.agent["supported_citation_rate"] == 1.0
+    assert agent.agent["step_errors"] == 0
+    assert agent.answers["abstention_rate"] == pytest.approx(1 / 5)
+    assert agent.judge is not None
+    assert agent.judge["relevance"] == pytest.approx(4 / 5)
+    assert 0.0 < agent.retrieval["ndcg@2"] <= 1.0
+    assert [c.system for c in report.comparisons] == ["bm25 -> fake (agent)"] * 3
+
+    directory = write_report(report)
+    md = (directory / "results.md").read_text(encoding="utf-8")
+    assert "| agent pipeline |" in md
+    assert "| bm25 -> fake (agent) | 2.0 | 1.00 | 0 | max_rounds 5 |" in md
+    traces = (directory / "traces.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(traces) == 5
+    row = json.loads(traces[0])
+    assert row["pipeline"] == "bm25 -> fake (agent)"
+    assert [s["kind"] for s in row["trace"]["steps"]][:3] == ["decompose", "retrieve", "retrieve"]
+    with (directory / "answers.jsonl").open(encoding="utf-8") as fh:
+        answers = [json.loads(line) for line in fh]
+    assert answers[5]["agent"]["llm_calls"] in (2, 3)
+    assert "agent" not in answers[0]
+
+    # a second run is served from the caches: no generator, chat or judge calls
+    gen2, judge2, chat2 = FakeGenerator(), FakeJudge(), RuleChat()
+    again = run_experiment(
+        cfg,
+        lambda spec: gen2,
+        lambda spec: judge2,
+        log=lambda msg: None,
+        chat_factory=lambda s: chat2,
+    )
+    assert (gen2.calls, judge2.calls, chat2.calls) == (0, 0, 0)
+    assert again.summaries[1].answers == agent.answers
+    assert again.summaries[1].cost == agent.cost
+
+
+def test_agent_pipeline_without_chat_key_is_skipped(tmp_path: Path) -> None:
+    cfg = _config(tmp_path, pipelines=AGENT_PIPELINES, cache_dir=None)
+
+    def no_key(spec: GeneratorConfig) -> RuleChat:
+        raise MissingAPIKeyError("KEY is not set")
+
+    report = run_experiment(
+        cfg, lambda spec: FakeGenerator(), log=lambda msg: None, chat_factory=no_key
+    )
+    assert [s.name for s in report.summaries] == ["bm25 -> fake"]
+    assert "bm25 -> fake (agent)" in report.skipped

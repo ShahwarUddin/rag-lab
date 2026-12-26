@@ -20,6 +20,12 @@ FIXTURE = Path(__file__).parent / "fixtures" / "abstentions.jsonl"
         (ABSTAIN_TEXT + " [1][2][3] do not contain information about Arginine 90.", "explained"),
         (ABSTAIN_TEXT + " None of the passages give a percentage.", "explained"),
         (
+            ABSTAIN_TEXT + " The passages discuss risk factors of SIDS, but none provide "
+            "specific percentages by age.",
+            "explained",
+        ),
+        (ABSTAIN_TEXT + " Two passages concern mice; none mentions humans.", "explained"),
+        (
             ABSTAIN_TEXT + " Passage [1] concerns chickens [1]. Therefore, the claim cannot be "
             "supported or refuted by the given passages.",
             "explained",
