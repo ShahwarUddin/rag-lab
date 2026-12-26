@@ -10,14 +10,23 @@ answer, the citation checks and an `AgentTrace` of every step:
    template such as SciFact's "supported or refuted?") is always searched first.
 2. **retrieve**: each query fetches `k` hits. Every hit joins one evidence pool ranked by
    reciprocal rank fusion (`rrf_k=10`) over all searches so far, so passages that several
-   queries find rise to the top.
+   queries find rise to the top. `first_search_weight` (default 1.0) multiplies the first
+   search's contribution; see "Weighting the first search" below.
 3. **decide**: the model reads the top `max_contexts` passages and replies
    `{"sufficient", "missing", "query"}`. The loop stops when the evidence suffices, after
    `max_rounds` rounds, when a search adds no new passage, or when the model repeats a query
    or gives none.
 4. **answer**: any `Generator` answers from the top `max_contexts` passages.
 5. **verify** (`verify=True`): the model checks every pair of cited sentence and cited passage.
-   It does not edit the answer; the verdicts are in `AgentResult.citation_checks`.
+   The verdicts are in `AgentResult.citation_checks`.
+6. **repair** (`on_unsupported`, default `"report"`): what happens to citations the verifier
+   rejects. `"report"` leaves the answer alone. `"drop"` removes the rejected markers and
+   keeps the sentences. `"reanswer"` answers again without the passages that supported
+   none of their citations, fills the free slots from the evidence pool, verifies the new
+   answer and drops whatever still fails. A passage that supports one sentence stays, so
+   `"reanswer"` falls back to `"drop"` when no passage fails everywhere. The first answer is in
+   `AgentResult.draft` and the removed citations in `AgentResult.dropped`. A `repair` trace
+   step records the mode, the removed passages and the final text; it is not a model call.
 
 The prompts are versioned under `src/rag_lab/agent/prompts/` (`decompose_v1`, `decide_v1`,
 `verify_v1`). A malformed reply never raises: it is stored in `TraceStep.error` and the loop
@@ -76,6 +85,153 @@ Findings:
 
 Raw records and traces: `runs/2026-12-21-agent-smoke/` (script `runs/agent_smoke.py`).
 
+## In the experiment runner (2026-12-22)
+
+Any pipeline in a `rag-lab run` config can run through the agent by adding an `agent:`
+section, which takes the fields of `AgentConfig`:
+
+```yaml
+pipelines:
+  - {retriever: hybrid, generator: qwen2.5-32b}
+  - {retriever: hybrid, generator: qwen2.5-32b, agent: {max_rounds: 3}}
+```
+
+- **Naming:** the pipeline is reported as `hybrid -> qwen2.5-32b (agent)`; `label:` overrides
+  the name.
+- **Chat model:** `chat:` names another generator whose model makes the planning and
+  verification calls. The default is the pipeline's own generator.
+- **Passages:** `max_contexts` must equal the experiment's `top_k`, so the answer and the
+  retrieval metrics see as many passages as the plain pipelines.
+- **Caching:** whole agent runs are cached by corpus, retriever lineage, models, loop settings
+  and question.
+- **Outputs:** every trace and citation check goes to `traces.jsonl`, and `results.md` adds LLM
+  calls, tokens, latency, searches, stop reasons and the verifier's citation support.
+
+The comparison with the tuned retrievers and judge prompt v2 is in `docs/results.md`
+("Agentic vs plain pipeline with the tuned retrievers"). Again it finds no gain, at 2.6-2.9x
+the tokens. It also finds that the evidence pool's RRF ranks the answer passages worse than
+the tuned retriever alone.
+
 Next steps:
-- The full M3 comparison: the tuned hybrid retrievers, LLM-judge scores and more questions.
+- Give the first search a higher weight in the pool's fusion (tuned on dev/train), then
+  re-measure.
 - Act on failed citation checks, for example by re-answering without the unsupported passages.
+
+## Acting on rejected citations (2026-12-23)
+
+Setup:
+- 100 SciFact test claims and 100 FiQA test questions.
+- The tuned BM25 + e5 hybrid over 256-token chunks (`configs/rag_*_e2e.yaml`), top 5.
+- Plain mode (`decompose=False, max_rounds=1`), answer prompt `v2`.
+- Local Qwen2.5-32B-Instruct-AWQ as generator and verifier, `on_unsupported="reanswer"`.
+  The draft, both verdict sets and the re-answer are all in the trace, so `"drop"` is the
+  draft with its rejected markers removed.
+- Re-answered questions judged before and after with judge prompt `v2`.
+
+| dataset | answered | citations | supported | answers with a rejected citation | re-answered |
+|---|---|---|---|---|---|
+| SciFact | 67 | 134 | 121 of 128 verdicts (95%) | 7 | 1 |
+| FiQA | 66 | 240 | 229 of 239 verdicts (96%) | 7 | 4 |
+
+Findings:
+- **Rejections are rare.** 7% of answers on each dataset carry a rejected citation, which
+  bounds any effect. All 138 verify replies parsed. The verifier gave no verdict for 7
+  citations.
+- **The verifier is right most of the time, not always.** I read all 17 rejected pairs.
+  - In 10, the passage does not state the cited sentence. These are mostly advice
+    ("cross-reference several sources") or conclusions the model drew itself.
+  - 4 are borderline: an inference one step beyond the passage.
+  - In 3, the verifier is wrong and the passage plainly supports the sentence. Examples:
+    SciFact 384 (event rates by country income) and FiQA 6715 (who pays an IPO commission).
+- **Dropping is cheap and mostly right.** It needs no extra call and keeps every sentence.
+  On these 17 pairs it removes a wrong citation 10 times, a debatable one 4 times and a
+  correct one 3 times.
+- **Re-answering does not pay.** Only 5 answers qualify, because most rejected passages
+  support another sentence and so stay. Two of the five were triggered by a wrong rejection,
+  and those re-answers lost a supporting passage. Judge v2 on the five:
+  - faithfulness 0.95 -> 0.87, relevance 0.80 -> 0.75;
+  - no re-answer abstained;
+  - n = 5, so this is anecdotal.
+- **Recommendation.** Keep `"report"` as the default. Use `"drop"` when a displayed answer
+  should not carry citations the verifier rejected, as in the demo. Do not use `"reanswer"`
+  in benchmarks.
+
+Raw records, traces and the reviewed pairs: `runs/2026-12-23-citation-repair/` (scripts
+`runs/citation_repair.py`, `runs/citation_repair_report.py`).
+
+## Weighting the first search (2026-12-25)
+
+The agent benchmark showed that the pool's unweighted fusion ranks the answer passages below
+the tuned retriever on its own (nDCG@5 -0.015 on SciFact, -0.03 on FiQA). The sub-queries'
+hits push some of the first search's hits out of the top five. `first_search_weight` scales the
+first search's RRF term. I tuned it on new agent traces:
+
+- **Setup.** 100 SciFact train claims and 100 FiQA dev questions; the tuned hybrid and the
+  fused reranked hybrid of the agent benchmark; default agent with Qwen2.5-32B, no citation
+  check (`runs/pool_traces.py`).
+- **Offline re-fusion.** `runs/pool_sweep.py` re-fuses every trace's searches with each weight.
+  At weight 1 it reproduces the passages the agent answered from on all 400 traces (train/dev
+  and the benchmark's test traces). This is an approximation: later searches were chosen after
+  the model saw the weight-1 pool, and a re-run could pick other queries.
+- **Weights compared.** 1 to 6. "First only" means the first search alone, which is the plain
+  pipeline's top 5. With `k=5` and `rrf_k=10`, a weight above 15n/11 gives "first only" when
+  there are n further searches. The default agent makes at most five (three sub-queries plus
+  one per later round), so any weight above 6.8 does.
+
+nDCG@5 of the answer passages (p: paired randomization test against weight 1):
+
+| split | retriever | w=1 | w=2 | w=3 | w=6 | first only | first only vs w=1 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| SciFact train | hybrid | 0.712 | 0.717 | 0.723 | 0.740 | 0.745 | +0.033 (p = 0.008) |
+| SciFact train | hybrid+rerank+fused | 0.744 | 0.748 | 0.748 | 0.741 | 0.761 | +0.017 (p = 0.23) |
+| FiQA dev | hybrid | 0.382 | 0.389 | 0.392 | 0.406 | 0.406 | +0.024 (p = 0.22) |
+| FiQA dev | hybrid+rerank+fused | 0.433 | 0.452 | 0.444 | 0.452 | 0.450 | +0.017 (p = 0.40) |
+| SciFact test | hybrid | 0.753 | 0.760 | 0.757 | 0.758 | 0.767 | +0.015 (p = 0.25) |
+| SciFact test | hybrid+rerank+fused | 0.780 | 0.788 | 0.793 | 0.794 | 0.797 | +0.016 (p = 0.21) |
+| FiQA test | hybrid | 0.384 | 0.410 | 0.412 | 0.406 | 0.415 | +0.030 (p = 0.08) |
+| FiQA test | hybrid+rerank+fused | 0.400 | 0.426 | 0.429 | 0.437 | 0.432 | +0.032 (p = 0.05) |
+
+### Findings
+
+- **No intermediate weight beats plain retrieval.** On the tuning splits, nDCG@5 rises with the
+  weight, roughly monotonically, up to the first search alone. The one exception is FiQA dev
+  with the fused retriever: weights 2 and 6 beat "first only" by 0.002, which is noise. The
+  test traces show the same.
+- **The sub-queries add recall but not ranking.** At weights 2-3, recall@5 is sometimes higher
+  than with the first search alone: 0.875 vs 0.855 on SciFact train (fused), 0.440 vs 0.424 on
+  FiQA test (hybrid). But the extra relevant passages come in below the ones they push out,
+  so nDCG@5 does not gain.
+- **The tuned weight turns the agent into the plain pipeline.** The best setting is any weight
+  above 6.8 (for example 8). With the default loop, the answer passages are then exactly those
+  of the plain pipeline. The decide step also sees those passages in every round, so follow-up
+  searches never reach the model either. What remains is plain retrieval plus planning calls.
+  So the default stays 1.0. That also keeps earlier agent runs and caches reproducible.
+- **This explains the flat agent-vs-plain result.** When the agent's pool replaces passages,
+  it cannot beat the tuned retriever. With the default weight it answers from slightly worse
+  passages than the plain pipeline. The extra searches can only help as additional passages:
+  the plain top 5 kept in place (large weight) plus the best new hits, with a larger
+  `max_contexts`. But retrieving deeper is just as good (below).
+
+### Extending instead of replacing
+
+`runs/pool_extend.py` compares two lists of the same length, on the same tuning traces:
+
+- **plain:** the retriever's top 8 (or 10);
+- **agent:** the plain top 5 followed by the 3 (or 5) best new passages from the sub-queries.
+
+The first search of every trace matched the plain top 5.
+
+| split | retriever | recall@8 plain / agent | recall@10 plain / agent |
+|---|---|---:|---:|
+| SciFact train | hybrid | 0.855 / 0.845 | 0.865 / 0.870 |
+| SciFact train | hybrid+rerank+fused | 0.885 / 0.875 | 0.885 / 0.875 |
+| FiQA dev | hybrid | 0.493 / 0.475 | 0.515 / 0.485 |
+| FiQA dev | hybrid+rerank+fused | 0.535 / 0.537 | 0.564 / 0.553 |
+
+None of the differences is significant (all p > 0.15). nDCG and the share of questions with
+any relevant document behave the same way. **The sub-queries find no better extra evidence
+than asking the tuned retriever for more passages.** On these datasets the agent's searching
+does not pay for its 2.6-2.9x tokens through better evidence. Any gain would have to come from
+the decide/verify steps, and the benchmark found none in the answer metrics.
+
+Traces: `runs/pool/`; sweep tables: `uv run python runs/pool_sweep.py <dataset> <split> <traces>`.

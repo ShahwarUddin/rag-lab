@@ -1,0 +1,45 @@
+# Does a stronger generator abstain less? Qwen2.5-32B vs gpt-oss-120b (Groq, 60 requests) on
+# the first 60 SciFact *train* claims, answer prompt v2.
+# Same setup as rag_scifact_train_prompts.yaml (SciFact has no dev split; the test
+# claims stay untouched until the prompt is fixed). The tuned BM25 + e5 hybrid, top 5 chunks,
+# Qwen2.5-32B-Instruct-AWQ, judge prompts v2. Start the server first:
+#   vllm serve Qwen/Qwen2.5-32B-Instruct-AWQ --port 8001 --host 127.0.0.1 \
+#     --gpu-memory-utilization 0.45 --max-model-len 8192 --served-model-name qwen2.5-32b-awq
+name: rag_scifact_train_generators
+dataset:
+  name: scifact
+  split: train
+  limit: 60
+chunker:
+  name: recursive
+  params: {size: 256, overlap: 32, unit: tokens}
+top_k: 5
+workers: 1
+significance: {baseline: hybrid -> qwen2.5-32b-v2}
+retrievers:
+  - {type: bm25, name: bm25}
+  - {type: dense, name: e5, embedder: e5-large-v2, params: {batch_size: 64}}
+  - type: hybrid
+    name: hybrid
+    components: [bm25, e5]
+    weights: [0.4, 1.0]
+    rrf_k: 10
+    candidates: 200
+pipelines:
+  - {retriever: hybrid, generator: qwen2.5-32b-v2}
+  - {retriever: hybrid, generator: gpt-oss-120b-v2}
+generators:
+  - name: qwen2.5-32b-v2
+    provider: vllm
+    model: qwen2.5-32b-awq
+    base_url: http://127.0.0.1:8001/v1
+    params: {max_tokens: 512, prompt_version: v2}
+  - name: gpt-oss-120b-v2
+    provider: groq
+    model: openai/gpt-oss-120b
+    params: {max_tokens: 2048, prompt_version: v2, extra_body: {reasoning_effort: low}}
+judge:
+  provider: vllm
+  model: qwen2.5-32b-awq
+  base_url: http://127.0.0.1:8001/v1
+  params: {prompt_version: v2}

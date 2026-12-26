@@ -77,4 +77,6 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 - [ ] Tag `v0.1.0`
 
 ## Later
-- Semantic chunking, ColBERT-style late interaction, evaluation on a private document set, HF Space for the demo
+- [x] Semantic chunking: `SemanticChunker` (bge-m3 sentence embeddings, cuts at a corpus-wide similarity percentile, 32-256 tokens). On FiQA it is worse than recursive 256-token chunks (-0.009 to -0.014 nDCG@10, p <= 0.02), and on SciFact it is no different. Random cuts at the same rate score the same, so on these short documents only the number of cuts matters. Recursive stays the default (`docs/results.md`, on branch `feat/semantic-chunking`, awaiting review)
+  - [ ] re-test on long multi-topic documents once a private document set exists
+- ColBERT-style late interaction, evaluation on a private document set, HF Space for the demo
