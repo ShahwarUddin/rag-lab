@@ -519,7 +519,9 @@ all 100 claims, faithfulness over claims where both answers have one):
 
 ### Findings
 
-- **The 7B generator is as good as the 32B on this task.** No difference between them is
+- **The 7B generator is as good as the 32B on this task** (superseded: scored against the
+  original claim labels, the 32B is more accurate with the reranked retrievers; see "SciFact
+  abstentions scored with the original claim labels" below). No difference between them is
   significant on any metric or retriever; the 32B leads on mean faithfulness in all six rows
   (by 0.004-0.070) but each gap is within noise at 100 claims. The 32B is also the judge, so
   any self-preference would favour it.
