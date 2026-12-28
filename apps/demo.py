@@ -61,6 +61,7 @@ def sidebar() -> tuple[DemoSession, str, str, AgentConfig | None, bool]:
             k=cfg.top_k,
             max_contexts=cfg.top_k,
             verify=verify,
+            on_unsupported="drop",
         )
     return session, retriever, generator, agent, verify
 
@@ -77,6 +78,11 @@ def show_result(result: DemoResult) -> None:
     cols[3].metric("Latency", f"{result.trace.latency_s:.1f} s")
     if answer.invalid_citations:
         st.warning(f"Citations to missing passages: {answer.invalid_citations}")
+    if result.draft is not None and result.draft.text != answer.text:
+        rejected = sum(1 for c in result.checks if c.supported is False)
+        st.info(f"{rejected} rejected citation(s) removed from the answer.")
+        with st.expander("Answer before the citation check"):
+            st.markdown(result.draft.text)
     if result.checks:
         st.markdown("**Citation checks**")
         verdicts = {True: "supported", False: "rejected", None: "no verdict"}
@@ -96,6 +102,8 @@ def show_result(result: DemoResult) -> None:
         tags = []
         if p.cited:
             tags.append("cited" if p.supported is not False else "cited, rejected")
+        elif p.supported is False:
+            tags.append("citation rejected and removed")
         if p.relevance:
             tags.append(f"relevant ({p.relevance})")
         label = f"[{p.number}] {p.title or p.chunk.doc_id}" + (
