@@ -14,6 +14,7 @@ from rag_lab.eval.answers import Judgement
 from rag_lab.experiment import ExperimentConfig, GeneratorConfig, JudgeConfig, run_experiment
 from rag_lab.experiment.cache import JsonCache, cache_key
 from rag_lab.experiment.runner import (
+    _judge_params,
     run_directory,
     summarize_answers,
     summarize_judgements,
@@ -241,6 +242,27 @@ def test_run_experiment_end_to_end_and_cached(tmp_path: Path) -> None:
     assert gen2.calls == 0
     assert judge2.calls == 0
     assert again.summaries[0].answers == bm25.answers
+
+
+def test_judgement_cache_is_keyed_by_the_effective_judge_prompt(tmp_path: Path) -> None:
+    def judge_calls(judge: dict[str, Any]) -> int:
+        cfg = _config(tmp_path, pipelines=[{"retriever": "bm25", "generator": "fake"}], judge=judge)
+        fake = FakeJudge()
+        run_experiment(cfg, lambda spec: FakeGenerator(), lambda spec: fake, log=lambda msg: None)
+        return fake.calls
+
+    assert judge_calls({"model": "j", "params": {"prompt_version": "v1"}}) == 5
+    # the default (v2) is not served the v1 judgements; naming v2 explicitly shares its cache
+    assert judge_calls({"model": "j"}) == 5
+    assert judge_calls({"model": "j", "params": {"prompt_version": "v2"}}) == 0
+    assert judge_calls({"model": "j", "params": {"prompt_version": "v1"}}) == 0
+
+
+def test_judge_params_keep_the_version_free_key_for_v1() -> None:
+    assert _judge_params(JudgeConfig(model="j")) == {"prompt_version": "v2"}
+    assert _judge_params(JudgeConfig(model="j", params={"prompt_version": "v1"})) == {}
+    keep = {"prompt_version": "v2", "max_tokens": 9}
+    assert _judge_params(JudgeConfig(model="j", params=keep)) == keep
 
 
 def test_cached_answers_get_the_current_abstention_flag(tmp_path: Path) -> None:

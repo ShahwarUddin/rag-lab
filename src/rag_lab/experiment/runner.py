@@ -35,7 +35,7 @@ from typing import Any, Protocol
 from rag_lab.agent import Agent, AgentResult, ChatModel, OpenAICompatibleChat
 from rag_lab.datasets import load_dataset
 from rag_lab.env import MissingAPIKeyError
-from rag_lab.eval.answers import Judgement, LLMJudge
+from rag_lab.eval.answers import DEFAULT_JUDGE_PROMPT_VERSION, Judgement, LLMJudge
 from rag_lab.eval.config import HybridConfig, RerankConfig
 from rag_lab.eval.retrieval import evaluate_retrieval
 from rag_lab.eval.runner import build_retriever, chunk_corpus
@@ -488,10 +488,25 @@ def _agent_key(
     )
 
 
+def _judge_params(spec: JudgeConfig) -> dict[str, Any]:
+    """The judge params with the effective prompt version, as used in the cache key.
+
+    The version is always resolved, so a change of the default never serves a
+    judgement made with another prompt. ``v1`` judgements were cached before the
+    version was part of the key, so ``v1`` keeps the old, version-free form.
+    """
+    params = dict(spec.params)
+    version = params.pop("prompt_version", DEFAULT_JUDGE_PROMPT_VERSION)
+    if version != "v1":
+        params["prompt_version"] = version
+    return params
+
+
 def _judge_key(spec: JudgeConfig, answer: Answer, contexts: Sequence[Chunk]) -> str:
+    judge = {"provider": spec.provider, "model": spec.model, "params": _judge_params(spec)}
     return cache_key(
         {
-            "judge": {"provider": spec.provider, "model": spec.model, "params": spec.params},
+            "judge": judge,
             "question": answer.question,
             "answer": answer.text,
             "contexts": _contexts_key(contexts),

@@ -11,7 +11,9 @@ under ``prompts/``:
 Faithfulness prompt ``v2`` also shows the question and asks for each statement's
 stance (asserted or rejected by the answer) separately from what the passages
 say, because ``v1`` judges listed claims that an answer refutes as the answer's
-own unsupported claims. Relevance prompt ``v2`` is identical to ``v1``.
+own unsupported claims. Relevance prompt ``v2`` is identical to ``v1``. ``v2`` is
+the default (:data:`DEFAULT_JUDGE_PROMPT_VERSION`); ``v1`` stays selectable so that
+earlier runs can be reproduced.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from rag_lab.generate.prompt import format_context, remove_citations
 from rag_lab.generate.retry import call_with_retries
 from rag_lab.models import Chunk
 
+DEFAULT_JUDGE_PROMPT_VERSION = "v2"
 JUDGE_SYSTEM = "You are a careful, strict evaluator. Reply with JSON only."
 _ARTICLES_RE = re.compile(r"\b(a|an|the)\b")
 _PUNCT = str.maketrans("", "", string.punctuation)
@@ -78,7 +81,7 @@ def token_f1(prediction: str, golds: Sequence[str]) -> float:
 
 
 @cache
-def load_judge_prompt(name: str, version: str = "v1") -> str:
+def load_judge_prompt(name: str, version: str = DEFAULT_JUDGE_PROMPT_VERSION) -> str:
     """Return the judge prompt template ``<name>_<version>.txt`` (``$``-placeholders)."""
     if name not in {"faithfulness", "relevance"} or not re.fullmatch(r"v\d+", version):
         raise ValueError(f"unknown judge prompt {name!r} {version!r}")
@@ -181,7 +184,7 @@ class LLMJudge:
         model: str = "openai/gpt-oss-120b",
         provider: str = "groq",
         base_url: str | None = None,
-        prompt_version: str = "v1",
+        prompt_version: str = DEFAULT_JUDGE_PROMPT_VERSION,
         max_tokens: int = 2048,
         max_context_chars: int | None = 2000,
         extra_body: dict[str, Any] | None = None,

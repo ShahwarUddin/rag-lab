@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 
 from rag_lab.eval.answers import (
+    DEFAULT_JUDGE_PROMPT_VERSION,
     Judgement,
     LLMJudge,
     exact_match,
@@ -92,6 +93,13 @@ def test_parse_faithfulness() -> None:
         parse_faithfulness({"verdict": "yes"})
     with pytest.raises(ValueError):
         parse_faithfulness({"claims": [{"claim": "a"}]})
+
+
+def test_judge_defaults_to_prompt_v2_and_keeps_v1_selectable() -> None:
+    assert DEFAULT_JUDGE_PROMPT_VERSION == "v2"
+    assert _judge(_FakeCompletions([])).prompt_version == "v2"
+    assert _judge(_FakeCompletions([]), prompt_version="v1").prompt_version == "v1"
+    assert load_judge_prompt("faithfulness") == load_judge_prompt("faithfulness", "v2")
 
 
 def test_faithfulness_v2_prompt_shows_the_question() -> None:

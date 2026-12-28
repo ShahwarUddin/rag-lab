@@ -673,8 +673,9 @@ fully faithful and the agreement with the hand label:
   fully faithful): it flags unsupported advice such as "consider consulting a lawyer", which
   v1 ignores. There are no hand labels for FiQA.
 
-Judge prompt `v2` is opt-in (`prompt_version: v2`). `v1` stays the default until this is
-reviewed.
+Judge prompt `v2` became the default after review (2026-12-28). `v1` stays selectable with
+`prompt_version: v1`; the end-to-end and answer-prompt configs pin it, so their tables above
+are reproduced from the judgement cache.
 
 ## A stronger or multi-sample judge? (2026-12-25)
 

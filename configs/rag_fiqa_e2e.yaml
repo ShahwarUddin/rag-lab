@@ -38,3 +38,5 @@ judge:
   provider: vllm
   model: qwen2.5-32b-awq
   base_url: http://127.0.0.1:8001/v1
+  # judge prompts v1, as reported in docs/results.md (the code default is now v2)
+  params: {prompt_version: v1}
