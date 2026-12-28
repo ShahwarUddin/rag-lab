@@ -883,8 +883,73 @@ claims (roughly a third) "not enough info": the claim cites the document, but th
 neither supports nor contradicts it. On those claims "I don't know" is the right answer. That
 would explain a stable one-third abstention rate across retrievers, prompts and generators.
 BEIR's qrels drop the labels, so this needs the original SciFact claim files to confirm
-(requested). Until then, a lower SciFact abstention rate should not count as an improvement.
+(requested; confirmed in the next section). Until then, a lower SciFact abstention rate should
+not count as an improvement.
 
 Raw runs: `runs/rag_scifact_train_prompts-5290f7269104/`,
 `runs/rag_scifact_train_generators-b5fe251a3dba/` (hand-read abstentions in
 `abstentions.txt`; scripts `runs/abstain_v3_dump.py`, `runs/abstain_chunks.py`).
+
+## SciFact abstentions scored with the original claim labels (2026-12-28)
+
+The original SciFact labels (`allenai/scifact`, parquet conversion in the offline cache) confirm
+the explanation above. BEIR's test queries are the 300 original *validation* claims and its
+train queries the 809 training claims; 37% and 38% of them are "not enough info" (NEI): the
+claim cites the abstract, but the abstract neither supports nor contradicts it. Among the
+first 100 test claims used by every benchmark, 45 are SUPPORT, 20 CONTRADICT and 35 NEI.
+
+**Scoring.** `rag-lab eval verdicts <run dir>` reads a saved run, no model is called. Each
+answer becomes a verdict: an abstention, or an answer saying the passages neither support nor
+refute the claim, is NEI; "supported" and "refuted" answers are SUPPORT and CONTRADICT;
+"partially supported" answers (1-2 per pipeline) have no verdict and count as wrong. The
+stance comes from a few rules on the first sentence that states one (`rag_lab.eval.verdicts`).
+I read a random sample of 72 distinct answers from the SciFact runs: 15/15 "supported",
+15/15 "refuted" and 12/12 "partially" stances were right; of 12 "neither" stances, one was a
+refutation stated after a "do not support" opener; the 2 answers with no recognisable stance
+both implied support.
+
+**Most abstentions are correct.** On the 12-pipeline test grid (answer prompt `v2`):
+
+| pipeline | abstained: SUPPORT | CONTRADICT | NEI | abstentions on NEI claims | NEI claims with a NEI verdict | verdict accuracy |
+|---|---:|---:|---:|---:|---:|---:|
+| bm25 -> qwen2.5-32b | 18% | 25% | 80% | 0.68 | 0.83 | 0.78 |
+| e5 -> qwen2.5-32b | 11% | 20% | 71% | 0.74 | 0.80 | 0.82 |
+| hybrid -> qwen2.5-32b | 9% | 15% | 74% | 0.79 | 0.83 | 0.85 |
+| bm25+rerank -> qwen2.5-32b | 9% | 5% | 83% | 0.85 | 0.83 | **0.87** |
+| e5+rerank -> qwen2.5-32b | 9% | 10% | 80% | 0.82 | 0.86 | 0.86 |
+| hybrid+rerank -> qwen2.5-32b | 9% | 15% | 80% | 0.80 | 0.86 | 0.86 |
+| bm25 -> qwen2.5-7b | 11% | 25% | 77% | 0.73 | 0.83 | 0.76 |
+| e5 -> qwen2.5-7b | 9% | 30% | 80% | 0.74 | 0.83 | 0.78 |
+| hybrid -> qwen2.5-7b | 9% | 20% | 74% | 0.76 | 0.74 | 0.77 |
+| bm25+rerank -> qwen2.5-7b | 9% | 30% | 71% | 0.71 | 0.71 | 0.75 |
+| e5+rerank -> qwen2.5-7b | 11% | 25% | 69% | 0.71 | 0.69 | 0.72 |
+| hybrid+rerank -> qwen2.5-7b | 9% | 30% | 69% | 0.71 | 0.69 | 0.73 |
+
+- **The one-third abstention rate is mostly right.** 68-85% of abstentions fall on NEI
+  claims. With the reranked retrievers and the 32B generator, about 5-7 of 100 claims are
+  wrong abstentions (4 SUPPORT, 1-3 CONTRADICT), while 80-83% of NEI claims are abstained on.
+  Lowering the abstention rate further would mostly turn correct abstentions into wrong
+  answers.
+- **Verdict accuracy separates the generators where the faithfulness judge could not.**
+  32B minus 7B, paired per retriever (randomization test): BM25 +0.02 (p = 0.80), e5 +0.04
+  (p = 0.46), hybrid +0.08 (p = 0.06), and with the reranker +0.12 (p = 0.005), +0.14
+  (p < 0.001), +0.13 (p = 0.002). The 7B model mostly loses on CONTRADICT claims (55-70%
+  right vs 65-90%) and answers NEI claims more often. This matches the hand labels
+  (fully faithful 82% vs 66%) that both judge prompts missed.
+- **Better retrieval helps the 32B generator, not the 7B.** Against `hybrid+rerank ->
+  qwen2.5-32b` (0.86), BM25 is -0.08 (p = 0.04); e5 and the plain hybrid are within 0.04
+  (n.s.). The 7B gets no better with reranking (0.72-0.78 throughout).
+- **Answer prompt `v2` is confirmed.** On the 50-claim prompt comparison, `v1` abstains on 87%
+  of CONTRADICT claims and scores 0.68; `v2` scores 0.90 (+0.22, p = 0.003).
+  `v3` on 100 train claims: 0.77 vs 0.81 for `v2` (p = 0.13), not adopted.
+- **gpt-oss-120b is less accurate than Qwen2.5-32B** on the 60 train claims: 0.77 vs 0.88
+  (p = 0.04); it answers more NEI claims (73% vs 83% NEI verdicts) and abstains on more
+  SUPPORT claims.
+- **The agent changes nothing.** Hybrid and fused-reranked plain pipelines score 0.85 / 0.86,
+  their agent versions 0.85 / 0.85 (all p = 1.0).
+
+Verdict accuracy is the headline SciFact answer metric from now on; it needs no judge. FiQA
+has no comparable labels.
+
+Reproduce: `uv run rag-lab eval verdicts runs/rag_scifact_e2e-<hash> --baseline
+"hybrid+rerank -> qwen2.5-32b"` (and likewise for the other SciFact runs).
