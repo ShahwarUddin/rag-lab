@@ -21,7 +21,9 @@ answer, the citation checks and an `AgentTrace` of every step:
    The verdicts are in `AgentResult.citation_checks`.
 6. **repair** (`on_unsupported`, default `"report"`): what happens to citations the verifier
    rejects. `"report"` leaves the answer alone. `"drop"` removes the rejected markers and
-   keeps the sentences. `"reanswer"` answers again without the passages that supported
+   keeps the sentences. A marker used as a noun is rewritten so the sentence still reads:
+   "Passages [1] and [2] show X" becomes "Passage [1] shows X", and "According to [2], X"
+   becomes "According to a passage, X" (`rag_lab.agent.citations`). `"reanswer"` answers again without the passages that supported
    none of their citations, fills the free slots from the evidence pool, verifies the new
    answer and drops whatever still fails. A passage that supports one sentence stays, so
    `"reanswer"` falls back to `"drop"` when no passage fails everywhere. The first answer is in
