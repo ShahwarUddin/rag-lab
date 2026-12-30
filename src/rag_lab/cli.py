@@ -212,5 +212,61 @@ def eval_compare(
     typer.echo("\n".join(comparisons_markdown(comparisons)))
 
 
+@eval_app.command("verdicts")
+def eval_verdicts(
+    run_dir: Annotated[
+        Path,
+        typer.Argument(
+            exists=True, file_okay=False, help="A SciFact `rag-lab run` directory (answers.jsonl)."
+        ),
+    ],
+    baseline: Annotated[
+        str | None, typer.Option(help="Pipeline the others are compared with (paired tests).")
+    ] = None,
+    write: Annotated[bool, typer.Option(help="Also write verdicts.md into the run.")] = False,
+    resamples: Annotated[int, typer.Option(min=1, help="Samples per test.")] = 10_000,
+    seed: Annotated[int, typer.Option(help="Random seed.")] = 0,
+) -> None:
+    """Score a SciFact run against the original SUPPORT / CONTRADICT / NEI claim labels."""
+    import json
+
+    from rag_lab.datasets.scifact_claims import load_claim_labels
+    from rag_lab.eval.runner import comparisons_markdown
+    from rag_lab.eval.significance import compare_scores
+    from rag_lab.eval.verdicts import (
+        per_claim_correct,
+        read_verdict_items,
+        score_verdicts,
+        verdicts_markdown,
+    )
+
+    results = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    dataset = results["config"]["dataset"]
+    if dataset["name"] != "scifact":
+        raise typer.BadParameter(f"claim labels exist for SciFact only, not {dataset['name']!r}")
+    try:
+        labels = load_claim_labels(dataset["split"])
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="RUN_DIR") from exc
+    items, unlabelled = read_verdict_items(run_dir / "answers.jsonl", labels)
+    if baseline is not None and baseline not in items:
+        raise typer.BadParameter(
+            f"no pipeline {baseline!r} in {sorted(items)}", param_hint="--baseline"
+        )
+    lines = verdicts_markdown({name: score_verdicts(rows.values()) for name, rows in items.items()})
+    if unlabelled:
+        lines += ["", f"{unlabelled} answers to unlabelled claims were skipped."]
+    if baseline is not None:
+        correct = {name: per_claim_correct(rows) for name, rows in items.items()}
+        comparisons = compare_scores(
+            correct, baseline, "verdict accuracy", resamples=resamples, seed=seed
+        )
+        lines += ["", *comparisons_markdown(comparisons)]
+    text = "\n".join(lines)
+    typer.echo(text)
+    if write:
+        (run_dir / "verdicts.md").write_text(text + "\n", encoding="utf-8")
+
+
 if __name__ == "__main__":
     app()
