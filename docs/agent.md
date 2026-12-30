@@ -161,6 +161,16 @@ Findings:
 Raw records, traces and the reviewed pairs: `runs/2026-12-23-citation-repair/` (scripts
 `runs/citation_repair.py`, `runs/citation_repair_report.py`).
 
+**Still valid after the 2026-12-29 splitting fix.** The splitter now gives a marker after a
+full stop to the next sentence when it is that sentence's subject ("context. [4] discusses
+X"). That changes which statements the verifier is shown. Re-splitting every verified answer
+in the stored traces gives exactly the same statement and passage pairs as before: 601 verify
+steps from this section, the runner benchmark and the first agent run. So none of the
+citation numbers in this document change. The pattern does occur in 58 of the 2,189 cached
+generator answers, but those are either abstentions (34), which are never verified, or plain
+pipeline answers (24), which never went through the verifier. Scripts:
+`runs/resplit_traces.py`, `runs/resplit_pattern.py`.
+
 ## Weighting the first search (2026-12-25)
 
 The agent benchmark showed that the pool's unweighted fusion ranks the answer passages below
