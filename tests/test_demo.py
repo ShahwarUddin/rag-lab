@@ -137,9 +137,23 @@ def test_plain_mode_verifies_citations() -> None:
     result = session.ask("Why do index funds have low fees?", "hybrid", "g")
     assert [(c.passage, c.supported) for c in result.checks] == [(1, True), (2, False)]
     assert [p.supported for p in result.passages] == [True, False]
+    # the rejected citation is dropped from the answer by default; the draft keeps it
+    assert result.answer.text == "Index funds track an index [1]."
+    assert [p.cited for p in result.passages] == [True, False]
+    assert result.draft is not None and result.draft.text.endswith("[1][2].")
     rows = trace_rows(result.trace)
-    assert rows[-1]["step"] == "verify"
-    assert rows[-1]["summary"] == "1 of 2 citations supported"
+    assert [r["step"] for r in rows[-2:]] == ["verify", "repair"]
+    assert rows[-2]["summary"] == "1 of 2 citations supported"
+    assert rows[-1]["summary"] == "drop: 1 rejected citations removed"
+
+
+def test_plain_mode_can_only_report_rejected_citations() -> None:
+    chat = Chat({"checks": [{"statement": 1, "passage": 2, "supported": False}]})
+    session, _ = _session(Gen("Index funds track an index [2]."), chat)
+    result = session.ask("Why are fees low?", "hybrid", "g", on_unsupported="report")
+    assert result.answer.text == "Index funds track an index [2]."
+    assert result.draft is None
+    assert [p.supported for p in result.passages] == [None, False]
 
 
 def test_agent_mode_runs_the_loop() -> None:
