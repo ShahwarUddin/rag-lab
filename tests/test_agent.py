@@ -166,6 +166,22 @@ def test_split_statements_handles_other_whitespace() -> None:
     ]
 
 
+def test_split_statements_keeps_a_leading_subject_marker() -> None:
+    text = "I don't know. [4] discusses X. [1][2] do not mention Y. Z holds. [3] Next."
+    assert split_statements(text, 4) == [
+        ("[4] discusses X.", [4]),
+        ("[1][2] do not mention Y.", [1, 2]),
+        ("Z holds. [3]", [3]),
+    ]
+
+
+def test_drop_citations_rewrites_noun_citations() -> None:
+    text = "Rates rose [1]. Passages [1] and [2] show why. [2] says so too."
+    assert drop_citations(text, 2, {2: {2}, 3: {2}}) == (
+        "Rates rose [1]. Passage [1] shows why. A passage says so too."
+    )
+
+
 @pytest.mark.parametrize(
     ("rejected", "expected"),
     [

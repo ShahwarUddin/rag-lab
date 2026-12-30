@@ -24,6 +24,7 @@ import yaml
 
 from rag_lab.agent import Agent, AgentConfig, AgentTrace, ChatModel, ChatReply, CitationCheck
 from rag_lab.agent.chat import OpenAICompatibleChat
+from rag_lab.agent.loop import RepairMode
 from rag_lab.datasets import load_dataset
 from rag_lab.eval.config import HybridConfig, RerankConfig
 from rag_lab.eval.runner import build_retriever, chunk_corpus
@@ -79,6 +80,7 @@ class DemoResult:
     passages: list[Passage]
     checks: list[CitationCheck]
     trace: AgentTrace
+    draft: Answer | None = None  # the first answer, when rejected citations were removed
 
     @property
     def relevant_in_context(self) -> int | None:
@@ -107,6 +109,8 @@ def trace_rows(trace: AgentTrace) -> list[dict[str, Any]]:
                 summary = ""
         elif step.kind == "answer":
             summary = f"{len(d.get('context_ids', []))} passages in context"
+        elif step.kind == "repair":
+            summary = f"{d.get('mode', '')}: {len(d.get('dropped', []))} rejected citations removed"
         else:
             checks = d.get("checks", [])
             ok = sum(1 for c in checks if c.get("supported"))
@@ -204,12 +208,15 @@ class DemoSession:
         generator: str,
         agent: AgentConfig | None = None,
         verify: bool = True,
+        on_unsupported: RepairMode = "drop",
     ) -> DemoResult:
         """Answer ``query`` in plain mode, or in agent mode when ``agent`` is given.
 
         The question sent to the generator is ``query`` in the config's question
-        template; the first search is ``query`` itself. ``verify`` applies to plain
-        mode; in agent mode ``agent.verify`` decides. When ``query`` is a dataset
+        template; the first search is ``query`` itself. ``verify`` and
+        ``on_unsupported`` apply to plain mode (by default rejected citations are
+        removed from the answer, the most useful repair mode in the benchmark); in
+        agent mode ``agent`` decides. When ``query`` is a dataset
         query, every passage carries the qrels grade of its document.
         """
         query = " ".join(query.split())
@@ -217,7 +224,14 @@ class DemoSession:
             raise ValueError("empty question")
         k = self.config.top_k
         if agent is None:
-            cfg = AgentConfig(decompose=False, max_rounds=1, k=k, max_contexts=k, verify=verify)
+            cfg = AgentConfig(
+                decompose=False,
+                max_rounds=1,
+                k=k,
+                max_contexts=k,
+                verify=verify,
+                on_unsupported=on_unsupported,
+            )
         else:
             cfg = agent
         uses_chat = cfg.decompose or cfg.max_rounds > 1 or cfg.verify
@@ -254,6 +268,7 @@ class DemoSession:
             passages=passages,
             checks=result.citation_checks,
             trace=result.trace,
+            draft=result.draft,
         )
 
 

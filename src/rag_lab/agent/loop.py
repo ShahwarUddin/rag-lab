@@ -37,6 +37,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from rag_lab.agent.chat import ChatModel, ChatReply
+from rag_lab.agent.citations import edit_citations
 from rag_lab.agent.trace import AgentTrace, StepKind, StopReason, TraceStep
 from rag_lab.eval.answers import parse_json_object
 from rag_lab.generate.base import Answer, Generator
@@ -205,12 +206,15 @@ def _sentence_spans(text: str) -> list[tuple[int, int]]:
     """``(start, end)`` offsets of the sentences of ``text``, whitespace trimmed.
 
     Citation markers placed after a sentence's full stop (``"Claim. [2] Next."``)
-    belong to that sentence.
+    belong to that sentence, unless a lowercase word follows them: in
+    ``"Claim. [2] shows X."`` the marker is the subject of the next sentence.
     """
     bounds = [0] + [i for m in _SENTENCE_END_RE.finditer(text) for i in m.span()] + [len(text)]
     spans: list[tuple[int, int]] = []
     for start, end in zip(bounds[::2], bounds[1::2], strict=True):
         lead = _LEADING_CITATIONS_RE.match(text, start, end)
+        if lead and text[lead.end() : end].lstrip()[:1].islower():
+            lead = None
         if spans and lead:
             spans[-1] = (spans[-1][0], start + len(lead.group(0).rstrip()))
             start = lead.end()
@@ -244,36 +248,16 @@ def drop_citations(text: str, n_contexts: int, rejected: Mapping[int, set[int]])
     """Remove the citations ``rejected`` maps to from ``text``; the sentences stay.
 
     ``rejected`` maps a 1-based statement number of :func:`split_statements` to the
-    passage numbers whose citations to remove in that sentence only. A marker that
-    loses all its numbers disappears together with the space before it.
+    passage numbers whose citations to remove in that sentence only. A trailing
+    marker that loses all its numbers disappears together with the space before it;
+    markers used as nouns ("Passages [1] and [2] show") are rewritten so the
+    sentence still reads, see :func:`rag_lab.agent.citations.edit_citations`.
     """
-    marker = re.compile(rf"(\s*){CITATION_RE.pattern}")
-
-    def edit(sentence: str, bad: set[int]) -> str:
-        out: list[str] = []
-        pos, carry = 0, ""
-        for m in marker.finditer(sentence):
-            if m.start() > pos:
-                out.append(sentence[pos : m.start()])
-                carry = ""
-            space = m.group(1)
-            kept = [n.strip() for n in m.group(2).split(",") if int(n) not in bad]
-            if kept:
-                # a removed marker right before passes on its space: "it [1][2]" -> "it [2]"
-                body = m.group(0)[len(space) :]
-                out.append(f"{space or carry}{body[0]}{', '.join(kept)}{body[-1]}")
-                carry = ""
-            else:
-                carry = carry or space
-            pos = m.end()
-        out.append(sentence[pos:])
-        return "".join(out)
-
     spans = _cited_spans(text, n_contexts)
     for i in sorted(rejected, reverse=True):
         if 1 <= i <= len(spans) and rejected[i]:
             start, end, _ = spans[i - 1]
-            text = text[:start] + edit(text[start:end], rejected[i]) + text[end:]
+            text = text[:start] + edit_citations(text[start:end], rejected[i]) + text[end:]
     return text
 
 
