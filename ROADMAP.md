@@ -50,14 +50,14 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
   - [x] relevance on non-abstained answers next to the abstention rate; citation rate; answer and judgement caches keyed by request content
   - [x] paired significance tests on faithfulness, relevance and answer rate against a baseline pipeline
 - [x] End-to-end benchmark: 3 retrieval setups x reranker on/off x 2 generators on 100 SciFact claims, plus a 4 x 2 grid on 100 FiQA questions, all on local vLLM; tables and findings in `docs/results.md` (PR #14)
-  - [x] README summary table: retrieval nDCG@10, SciFact verdict accuracy, FiQA answer rate and relevance; no generator faithfulness, no agent rows (on branch `feat/scifact-verdicts`)
+  - [x] README summary table: retrieval nDCG@10, SciFact verdict accuracy, FiQA answer rate and relevance; no generator faithfulness, no agent rows (PR #21)
   - [x] latency in an unloaded run (the benchmark shared the GPU between generators and judge)
     - [x] Qwen2.5-32B alone, one query at a time, 30 queries per dataset: plain 1.4-1.5 s per answer, agent 4.1-5.2 s (`runs/agent_latency.py`, PR #15)
     - [x] the 7B generator and the full 12-pipeline grid: one query at a time on 30 queries per dataset every pipeline answers in 1-2 s; the 7B is 1.1-1.6x faster than the 32B; the reranker adds 0.19-0.24 s (`docs/results.md`, on `main`)
   - [x] lower the abstention rate: about a third of SciFact claims end in "I don't know" with every retriever (recall@5 about 0.8); the improved detector confirms these are real abstentions, not detection errors; the agent's extra searches do not lower it either (56% vs 57%), so the lever is the answer prompt or the generator, not retrieval
     - [x] answer prompt `v3` (answer what follows directly from the passages; background knowledge for terms only) on 100 SciFact train claims: 42% vs 43% abstained, n.s.; gpt-oss-120b abstains on 42% of 60 claims, mostly the same ones as Qwen2.5-32B (kappa 0.76); 29 of 32 abstentions with a relevant hit saw the whole abstract; `v3` not adopted (PR #16)
     - [x] the detector counted "I don't know ... but none provide ..." as an answer (on `main`)
-    - [x] BEIR's SciFact keeps every original claim, including the "not enough info" ones: scored against the original labels (`allenai/scifact` parquet), 68-85% of abstentions fall on NEI claims, so the rate is mostly correct and is not optimised further. New `rag-lab eval verdicts` (rule-based stance reader, hand-checked on 72 answers) gives SciFact verdict accuracy, which separates Qwen2.5-32B from 7B with the reranked retrievers (+0.12 to +0.14, p <= 0.005) where no judge could (on branch `feat/scifact-verdicts`)
+    - [x] BEIR's SciFact keeps every original claim, including the "not enough info" ones: scored against the original labels (`allenai/scifact` parquet), 68-85% of abstentions fall on NEI claims, so the rate is mostly correct and is not optimised further. New `rag-lab eval verdicts` (rule-based stance reader, hand-checked on 72 answers) gives SciFact verdict accuracy, which separates Qwen2.5-32B from 7B with the reranked retrievers (+0.12 to +0.14, p <= 0.005) where no judge could (PR #21)
 
 ## M3: agentic mode and demo (week of Dec 26)
 - [x] `rag_lab.agent`: query decomposition, iterative retrieve-read loop with a stopping rule, self-verification of citations, trace logging of every step (versioned prompts, RRF evidence pool, `AgentTrace` as JSONL; `docs/agent.md`) (PR #13)
@@ -75,10 +75,16 @@ Checkboxes are the task queue. Tick them when done; add sub-tasks you discover. 
 - [x] Streamlit app (`apps/demo.py`): pick dataset/config, ask a question, see retrieved chunks, answer with citations, and the agent trace; logic in `rag_lab.demo` (plain = one-round agent, citation verdicts and qrels relevance per passage), `streamlit` in a `demo` dependency group, offline AppTest; smoke-tested against local Qwen2.5-32B on SciFact and FiQA (PR #18)
 - [x] README: architecture diagram (Mermaid), results table, quickstart, limitations
   - [x] Mermaid architecture, stage table with modules, status, limitations (on `main`); demo quickstart (PR #18)
-  - [x] results table and short results summary (on branch `feat/scifact-verdicts`)
-- [ ] Tag `v0.1.0` once `feat/scifact-verdicts` is merged, with a release note: what works, the benchmark numbers, the known limits
+  - [x] results table and short results summary (PR #21)
+- [x] Tag `v0.1.0` with a release note: what works, the benchmark numbers, the known limits (`CHANGELOG.md`, PR #22; tagged and published as a GitHub release on 2026-12-30)
+  - [x] release-quality pass (2026-12-31): `make check`, `rag-lab --help`, the README quickstart (synthetic smoke run, `rag-lab run` smoke config, `eval verdicts`) and the demo (plain and agent mode, against local Qwen2.5-32B) all work as documented; stale wording and numbers in README, `docs/results.md`, `docs/agent.md` and `.env.example` fixed (on `main`)
+- [x] Semantic chunking (an extra, shipped in v0.1.0): `SemanticChunker` (bge-m3 sentence embeddings, cuts at a corpus-wide similarity percentile, 32-256 tokens). On FiQA it is worse than recursive 256-token chunks (-0.009 to -0.014 nDCG@10, p <= 0.02), and on SciFact it is no different. Random cuts at the same rate score the same, so on these short documents only the number of cuts matters. Recursive stays the default (`docs/results.md`, PR #20)
 
-## Later
-- [x] Semantic chunking: `SemanticChunker` (bge-m3 sentence embeddings, cuts at a corpus-wide similarity percentile, 32-256 tokens). On FiQA it is worse than recursive 256-token chunks (-0.009 to -0.014 nDCG@10, p <= 0.02), and on SciFact it is no different. Random cuts at the same rate score the same, so on these short documents only the number of cuts matters. Recursive stays the default (`docs/results.md`, PR #20)
-  - [ ] re-test on long multi-topic documents once a private document set exists (no such corpus for now, per review)
-- ColBERT-style late interaction, evaluation on a private document set, HF Space for the demo
+## Post v0.1
+
+From January 2027 the project runs at a lighter cadence. Nothing here is scheduled; each item needs a decision or an asset first.
+
+- [ ] Evaluation on a private document set (needs the corpus; none exists yet)
+  - [ ] re-test semantic chunking on long multi-topic documents from that set
+- [ ] ColBERT-style late interaction retriever (needs a model approved into the offline cache)
+- [ ] Host the demo as a Hugging Face Space (needs a hosted generator and a publishing decision)
