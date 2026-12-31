@@ -114,10 +114,11 @@ The comparison with the tuned retrievers and judge prompt v2 is in `docs/results
 the tokens. It also finds that the evidence pool's RRF ranks the answer passages worse than
 the tuned retriever alone.
 
-Next steps:
+Follow-ups, both done below:
 - Give the first search a higher weight in the pool's fusion (tuned on dev/train), then
-  re-measure.
-- Act on failed citation checks, for example by re-answering without the unsupported passages.
+  re-measure ("Weighting the first search": no weight beats plain retrieval).
+- Act on failed citation checks, for example by re-answering without the unsupported passages
+  ("Acting on rejected citations": dropping them is the useful mode).
 
 ## Acting on rejected citations (2026-12-23)
 
@@ -136,8 +137,8 @@ Setup:
 | FiQA | 66 | 240 | 229 of 239 verdicts (96%) | 7 | 4 |
 
 Findings:
-- **Rejections are rare.** 7% of answers on each dataset carry a rejected citation, which
-  bounds any effect. All 138 verify replies parsed. The verifier gave no verdict for 7
+- **Rejections are rare.** 7 of 100 questions on each dataset (about 10% of the answers
+  given) carry a rejected citation, which bounds any effect. All 138 verify replies parsed. The verifier gave no verdict for 7
   citations.
 - **The verifier is right most of the time, not always.** I read all 17 rejected pairs.
   - In 10, the passage does not state the cited sentence. These are mostly advice
@@ -246,4 +247,5 @@ than asking the tuned retriever for more passages.** On these datasets the agent
 does not pay for its 2.6-2.9x tokens through better evidence. Any gain would have to come from
 the decide/verify steps, and the benchmark found none in the answer metrics.
 
-Traces: `runs/pool/`; sweep tables: `uv run python runs/pool_sweep.py <dataset> <split> <traces>`.
+Traces: `runs/pool/`; sweep tables from `runs/pool_sweep.py <dataset> <split> <traces>` (a scratch script; `runs/`
+is gitignored, so neither the traces nor the script ship with the repository).

@@ -7,7 +7,7 @@ Every stage is pluggable and named in a YAML config, so a benchmark run is a con
 | Stage | Implementations | Module |
 |---|---|---|
 | Datasets | BEIR FiQA and SciFact from the local Hugging Face cache, a six-document synthetic set for tests | `rag_lab.datasets` |
-| Chunking | fixed-size and recursive (paragraph > sentence > fixed), tokens or characters, document titles prepended | `rag_lab.chunking` |
+| Chunking | fixed-size and recursive (paragraph > sentence > fixed), tokens or characters, document titles prepended; a semantic chunker (bge-m3 sentence similarity), kept as a negative result | `rag_lab.chunking` |
 | Embedding | bge-m3 and e5-large-v2 (local, GPU when available), OpenAI text-embedding-3, a model-free hashing embedder; disk cache keyed by model and text | `rag_lab.embedding` |
 | Retrieval | BM25 (own implementation), dense cosine index, hybrid with weighted reciprocal rank fusion | `rag_lab.index` |
 | Reranking | bge-reranker-v2-m3 cross-encoder (local), a model-free overlap reranker, optional fusion with the first-stage rank | `rag_lab.rerank` |
@@ -50,11 +50,11 @@ Each box is a small protocol in `src/rag_lab/<stage>/base.py` with implementatio
 
 ## Status
 
-The retrieval, reranking, generation, evaluation and agent stages are implemented and benchmarked (December 2026). `ROADMAP.md` tracks what exists and what is next. `docs/results.md` records every experiment, including the negative results, with configs to reproduce them. `docs/agent.md` describes the agent loop.
+The retrieval, reranking, generation, evaluation and agent stages are implemented and benchmarked; `v0.1.0` (December 2026) is the first release, described in `CHANGELOG.md`. `ROADMAP.md` tracks what exists and lists the open ideas under "Post v0.1". `docs/results.md` records every experiment, including the negative results, with configs to reproduce them. `docs/agent.md` describes the agent loop.
 
 ## Results
 
-All numbers are on BEIR test splits, from runs reproducible with the configs under `configs/`; details, significance tests and the negative results are in `docs/results.md`.
+All numbers are on BEIR test splits, from runs reproducible with the configs under `configs/`; details, significance tests and the negative results are in `docs/results.md`. A few side analyses there (unloaded latency, judge variants, the agent's evidence-pool sweep) used scratch scripts that are not part of the repository; the docs say so where it applies.
 
 **Retrieval** (nDCG@10, full test sets):
 
@@ -93,7 +93,7 @@ In short:
 ## Limitations
 
 - **Two English BEIR datasets only.** FiQA (financial questions) and SciFact (scientific claims) are the test bed. Nothing has been measured on other domains or on a private document set yet.
-- **The faithfulness judge cannot rank generators.** Checked against 100 hand-labelled SciFact answers, both judge prompts score Qwen2.5-32B and Qwen2.5-7B within 2 points of each other, although by hand they differ by 16. Generator faithfulness is therefore not reported as a headline number. Judge prompt `v2` (the default) fixes the older prompt's bias against answers that refute a claim, but it still misses most subtle errors.
+- **The faithfulness judge cannot rank generators.** Checked against 100 hand-labelled SciFact answers, both judge prompts score Qwen2.5-32B and Qwen2.5-7B within 2-4 points of each other, although by hand they differ by 16. Generator faithfulness is therefore not reported as a headline number. Judge prompt `v2` (the default) fixes the older prompt's bias against answers that refute a claim, but it still misses most subtle errors.
 - **FiQA has no answer labels.** FiQA answers are scored by an LLM judge only (relevance, faithfulness near the ceiling); the SciFact verdict accuracy has no FiQA counterpart. The SciFact stance of each answer is read by rules, checked by hand on a sample of 72 answers (one error).
 - **Small end-to-end samples.** The end-to-end grids use 100 questions per dataset, so differences below about 0.05 are not significant.
 - **The agent costs more than it gains.** On these datasets the agent loop has not improved any answer metric over a tuned plain pipeline, at 2.6-2.9x the tokens. Unloaded, one query at a time, a plain answer takes about 1-2 s and an agent answer 4-5 s; the latency columns of the end-to-end benchmarks include queueing on a shared GPU.
@@ -103,13 +103,15 @@ In short:
 
 ```bash
 uv sync --all-groups
+cp .env.example .env   # optional: OpenAI / Groq keys; providers without a key are skipped
 uv run rag-lab version
-uv run pytest
+make check             # lint, types and the offline unit tests, exactly as CI runs them
 # offline smoke run of the retrieval benchmark (no models needed)
 uv run rag-lab eval retrieval --config configs/retrieval_synthetic.yaml
 # the real benchmark (models and datasets from the local Hugging Face cache)
 uv run rag-lab eval retrieval --config configs/retrieval_fiqa.yaml
-# a whole RAG experiment: retrieve, generate, judge (needs the local vLLM server named in the config)
+# a whole RAG experiment: retrieve, generate, judge (start the local vLLM server first;
+# the `vllm serve` command is in the config's header comment)
 uv run rag-lab run --config configs/rag_scifact_smoke.yaml
 # score a saved SciFact run against the original claim labels (no model is called)
 uv run rag-lab eval verdicts runs/rag_scifact_smoke-<hash>
