@@ -36,7 +36,7 @@ End to end, 100 test questions per dataset, top 5 chunks, local vLLM:
 ### Known limits
 
 - Only two English BEIR datasets have been measured; there is no private or long-document corpus yet.
-- The faithfulness judge cannot rank generators: both judge prompts score Qwen2.5-32B and 7B within 2 points of each other, while hand labels put them 16 points apart. Generator faithfulness is not a headline number.
+- The faithfulness judge cannot rank generators: both judge prompts score Qwen2.5-32B and 7B within 2-4 points of each other, while hand labels put them 16 points apart. Generator faithfulness is not a headline number.
 - FiQA has no answer labels, so its answers are scored by an LLM judge only. The SciFact stance of an answer is read by rules (one error in a hand-checked sample of 72).
 - End-to-end grids use 100 questions per dataset, so differences below about 0.05 are not significant.
 - The agent loop costs more than it gains on these datasets.
